@@ -1,5 +1,4 @@
 #include "CompanionTools.h"
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -45,6 +44,7 @@ constexpr uint8_t kPushMessageWaiting = 0x83, kPushTrace = 0x89, kPushNewAdvert 
 constexpr uint8_t kPushContactDeleted = 0x8f, kPushContactsFull = 0x90;
 constexpr uint8_t kPushLoginSuccess = 0x85, kPushLoginFail = 0x86;
 constexpr uint8_t kPushControlData = 0x8e;
+constexpr uint8_t kPushRxLogData = 0x88;
 
 uint32_t readU32(const uint8_t* p) {
   return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
@@ -292,6 +292,7 @@ EventType CompanionTools::eventType(uint8_t code) {
     case kPushLoginFail: return EventType::LoginFail;
     case kPushBinaryResponse: return EventType::BinaryResponse;
     case kPushControlData: return EventType::ControlData;
+    case kPushRxLogData: return EventType::RxLogData;
     case kPushTrace: return EventType::TraceData;
     case kPushContactDeleted: return EventType::ContactDeleted;
     case kPushContactsFull: return EventType::ContactsFull;
@@ -302,6 +303,15 @@ EventType CompanionTools::eventType(uint8_t code) {
 
 void CompanionTools::observe(const std::vector<uint8_t>& frame) {
   if (frame.empty()) return;
+  if (frame[0] == kPushRxLogData) {
+    if (frame.size() >= 4) {
+      if (rx_log_frames_.size() == 256) {
+        rx_log_frames_.pop_front();
+      }
+      rx_log_frames_.push_back({frame, std::chrono::steady_clock::now()});
+    }
+    return;
+  }
   if (frame[0] == kPushNewAdvert) {
     Contact contact;
     if (decodeContact(frame, contact)) discovered_contacts_[contact.public_key] = frame;
@@ -1193,6 +1203,16 @@ bool CompanionTools::nextEvent(Event& event, int timeout_ms) {
   event = std::move(events_.front()); events_.pop_front(); return true;
 }
 
+std::vector<RxLogFrame> CompanionTools::takeRxLogFrames() {
+  std::vector<RxLogFrame> frames;
+  frames.reserve(rx_log_frames_.size());
+  while (!rx_log_frames_.empty()) {
+    frames.push_back(std::move(rx_log_frames_.front()));
+    rx_log_frames_.pop_front();
+  }
+  return frames;
+}
+
 bool CompanionTools::acceptDiscovered(const std::string& key_hex, std::string& error, int timeout_ms) {
   auto found = discovered_contacts_.find(key_hex);
   if (found == discovered_contacts_.end()) { error = "contact is not pending in this app session"; return false; }
@@ -1216,6 +1236,7 @@ std::vector<Contact> CompanionTools::pendingContacts() const {
 
 void CompanionTools::resetSession() {
   events_.clear();
+  rx_log_frames_.clear();
   messages_.clear();
   ack_to_message_.clear();
   early_acks_.clear();

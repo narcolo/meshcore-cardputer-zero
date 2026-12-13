@@ -4,10 +4,12 @@
 #include "AppVersion.h"
 #include "ChannelHistoryStore.h"
 #include "ChannelMentions.h"
+#include "ChannelMessageScope.h"
 #include "CompactStatusHeader.h"
 #include "DisplaySleepControl.h"
 #include "DirectMessageHistoryStore.h"
 #include "KeyboardLayoutStore.h"
+#include "KnownFloodScopeStore.h"
 #include "LanguageStore.h"
 #include "ThemeStore.h"
 #include "RepeaterLoginStore.h"
@@ -33,7 +35,7 @@ enum class UiScreen { Channels, ChannelManagement, Contacts, Tools, RepeaterDisc
                       Conversation, Service, CompanionMenu, GpsMenu,
                       RadioSetupMenu, RadioProfileOptions,
                       RadioSetupName, RadioSetupProfiles,
-                      RadioSetupPathHash, RadioSetupScope, RadioSetupManualScope,
+                      RadioSetupPathHash, RadioSetupScope, RadioScopeRemoveConfirm, RadioSetupManualScope,
                       RadioSetupDiscoveryConfirm, RadioSetupDiscoveryResults,
                       RadioSetupReview, RadioSetupResult, RadioProfileEditor,
                       RadioProfileConfirm, RadioProfileResult, KeyboardSettings,
@@ -53,6 +55,7 @@ struct UiMessage {
   uint8_t path_len = 0xff;
   uint32_t received_timestamp = 0;
   uint64_t diagnostic_id = 0;
+  std::string scope;
 };
 
 struct SharePositionDestination {
@@ -81,7 +84,8 @@ class CompanionUi {
  public:
   CompanionUi(CompanionTools& companion, std::vector<Channel> channels,
               std::string state_directory = {},
-              std::vector<uint8_t> companion_public_key = {});
+              std::vector<uint8_t> companion_public_key = {},
+              std::string known_scope_store_path = {});
   ~CompanionUi();
   CompanionUi(const CompanionUi&) = delete;
   CompanionUi& operator=(const CompanionUi&) = delete;
@@ -98,6 +102,7 @@ class CompanionUi {
   void setContacts(std::vector<Contact> contacts);
   bool setCompanionPublicKey(const std::vector<uint8_t>& public_key);
   void setLocalNodeName(std::string node_name);
+  void setKnownFloodScope(std::string name, std::vector<uint8_t> key);
   void setStatus(const std::string& status);
   void updateStatusHeader(bool companion_ready);
   void setStatusHeaderForTest(const CompactStatusSnapshot& snapshot);
@@ -265,6 +270,9 @@ class CompanionUi {
   const RadioSetupSettings& radioSetupLiveForTest() const { return radio_setup_live_; }
   const RadioSetupSettings& radioSetupPendingForTest() const { return radio_setup_pending_; }
   const std::vector<RadioScopeChoice>& radioScopeChoicesForTest() const { return radio_scope_choices_; }
+  const std::vector<KnownFloodScope>& knownFloodScopesForTest() const { return known_flood_scopes_; }
+  const std::string& activeFloodScopeNameForTest() const { return active_flood_scope_name_; }
+  const std::string& scopeSettingsErrorForTest() const { return scope_settings_error_; }
   size_t radioScopeDiscoveredForTest() const { return radio_scope_discovered_count_; }
   bool radioScopeDiscoveryActiveForTest() const { return radio_setup_scan_active_; }
   size_t radioScopeResolvedForTest() const { return radio_scope_resolved_count_; }
@@ -278,6 +286,7 @@ class CompanionUi {
   const std::string& radioScopeOutcomeForTest() const { return radio_scope_outcome_key_; }
   uint32_t radioScopePendingTagForTest() const { return radio_scope_pending_tag_; }
   size_t radioScopeSelectionForTest() const { return radio_scope_selection_; }
+  size_t radioScopeSelectedScopeForTest() const { return radio_scope_selected_scope_; }
   size_t radioScopePageOffsetForTest() const { return radio_scope_page_offset_; }
   const std::string& radioSetupResultForTest() const { return radio_setup_result_; }
   const std::string& radioSetupDetailsForTest() const { return radio_setup_error_; }
@@ -353,6 +362,13 @@ class CompanionUi {
   void finishRadioScopeScan();
   void sendNextRadioScopeQuery();
   void handleRadioScopeResponse(const Event& event);
+  void openRadioScopeManager(bool standalone);
+  bool refreshActiveFloodScope(std::string& error);
+  bool activateKnownScope(const KnownFloodScope& scope);
+  void removeSelectedKnownScope();
+  void beginRemoveKnownScope();
+  void confirmRemoveKnownScope();
+  void persistKnownScopes();
   void applyRadioSetup();
   void enterRadioSetupReview();
   void startRepeaterDiscovery();
@@ -421,6 +437,7 @@ class CompanionUi {
   void invalidateMessagePage();
   bool ensureDirectHistory(const std::string& public_key);
   void refreshDirectDeliveryStates();
+  void ingestChannelRxLogs();
   void setFocus(bool composer);
   size_t visibleMessageRows() const;
   void updateCompositionCursor();
@@ -446,6 +463,13 @@ class CompanionUi {
   std::map<uint8_t, size_t> unread_;
   std::map<std::string, std::vector<UiMessage>> direct_history_;
   std::map<uint8_t, ChannelHistoryIndex> channel_history_indexes_;
+  std::deque<RxLogFrame> channel_rx_logs_;
+  std::vector<KnownFloodScope> known_flood_scopes_;
+  KnownFloodScopeStore known_scope_store_;
+  std::string active_flood_scope_name_;
+  std::string scope_settings_error_;
+  std::string radio_scope_pending_remove_name_;
+  std::string radio_scope_remove_candidate_name_;
   std::map<std::string, DirectMessageHistoryIndex> direct_history_indexes_;
   std::map<uint64_t, std::pair<std::string, size_t>> direct_diagnostic_locations_;
   std::map<std::string, size_t> direct_unread_;
@@ -619,6 +643,7 @@ class CompanionUi {
   size_t radio_profile_option_offset_ = 0;
   int radio_profile_error_field_ = -1;
   size_t radio_scope_selection_ = 0;
+  size_t radio_scope_selected_scope_ = 0;
   size_t radio_scope_page_offset_ = 0;
   bool radio_scope_dispatch_pending_ = false;
   size_t radio_review_offset_ = 0;
@@ -639,6 +664,7 @@ class CompanionUi {
   size_t radio_scope_no_reply_count_ = 0;
   size_t radio_scope_query_errors_ = 0;
   size_t radio_scope_invalid_replies_ = 0;
+  size_t radio_scope_added_count_ = 0;
   uint32_t radio_scope_pending_tag_ = 0;
   std::vector<uint8_t> radio_scope_pending_key_;
   std::string radio_scope_pending_name_;
@@ -650,6 +676,7 @@ class CompanionUi {
   bool radio_profile_result_return_confirm_ = false;
   bool radio_setup_fresh_wizard_ = false;
   bool radio_setup_network_only_ = false;
+  bool radio_scope_standalone_ = false;
   bool radio_setup_early_profile_applied_ = false;
   bool radio_setup_scan_active_ = false;
   bool radio_setup_queries_pending_ = false;
@@ -716,10 +743,12 @@ class EvdevKeyboard {
   void close();
   void poll(CompanionUi& ui, DisplaySleepControl* display_sleep = nullptr);
   bool dispatchKeyEvent(int code, int value, bool shift, bool compose, CompanionUi& ui,
-                       bool fn = false, DisplaySleepControl* display_sleep = nullptr);
+                       bool fn = false, DisplaySleepControl* display_sleep = nullptr,
+                       bool cardputer_zero_keyboard = false);
   static bool keyEvent(int code, int value, bool shift, bool compose, CompanionUi& ui,
                        bool fn = false, bool alt = false,
-                       KeyboardLayout layout = KeyboardLayout::US);
+                       KeyboardLayout layout = KeyboardLayout::US,
+                       bool cardputer_zero_keyboard = false);
  private:
   int fd_ = -1;
   bool shift_ = false;
@@ -727,6 +756,7 @@ class EvdevKeyboard {
   bool enter_down_ = false;
   bool wake_gesture_suppressing_ = false;
   bool left_alt_ = false;
+  bool cardputer_zero_keyboard_ = false;
   std::vector<int> held_keys_;
 };
 

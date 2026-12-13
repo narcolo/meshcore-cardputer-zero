@@ -17,11 +17,11 @@ The upstream Companion and the CardputerZero GUI have separate versions:
 | Identifier | Derived format | Current candidate |
 |---|---|---|
 | Upstream Companion | `MAJOR.MINOR.PATCH` | `1.19.0` |
-| GUI | `MAJOR.MINOR.PATCH` | `0.2.1` |
-| Git tag / About app version | `v<upstream>-gui<gui>[-pkgN]` | `v1.19.0-gui0.2.1` |
-| GitHub release title | `MeshCore <upstream> · GUI <gui>` | `MeshCore 1.19.0 · GUI 0.2.1` |
-| Debian / AppBuilder version | `<upstream>.gui<gui>[-revision]` | `1.19.0.gui0.2.1` |
-| Full package filename | `meshcore-companion_<Debian version>_arm64.deb` | `meshcore-companion_1.19.0.gui0.2.1_arm64.deb` |
+| GUI | `MAJOR.MINOR.PATCH` | `0.3.0` |
+| Git tag / About app version | `v<upstream>-gui<gui>[-pkgN]` | `v1.19.0-gui0.3.0` |
+| GitHub release title | `MeshCore <upstream> · GUI <gui>` | `MeshCore 1.19.0 · GUI 0.3.0` |
+| Debian / AppBuilder version | `<upstream>.gui<gui>[-revision]` | `1.19.0.gui0.3.0` |
+| Full package filename | `meshcore-companion_<Debian version>_arm64.deb` | `meshcore-companion_1.19.0.gui0.3.0_arm64.deb` |
 
 The package ID remains `meshcore-companion`; the AppStore share code remains
 `MCZP`. This does not change application identity, install paths, or service
@@ -40,15 +40,15 @@ configuration. Historical tags and published versions are immutable.
   incremented `-N` package revision. To keep Git tags immutable, a nonzero
   package revision also adds `-pkgN` to the Git tag and names that revision in
   the release title. For example, package revision `1` produces tag
-  `v1.19.0-gui0.2.1-pkg1`, title
-  `MeshCore 1.19.0 · GUI 0.2.1 · package revision 1`, and Debian version
-  `1.19.0.gui0.2.1-1`.
+  `v1.19.0-gui0.3.0-pkg1`, title
+  `MeshCore 1.19.0 · GUI 0.3.0 · package revision 1`, and Debian version
+  `1.19.0.gui0.3.0-1`.
 - Bump GUI once per release; it stays independent from Debian and upstream
   versions.
 
-The current candidate is Companion `1.19.0`, GUI `0.2.1`, Debian
-`1.19.0.gui0.2.1`, package revision `0`. It supersedes the published Debian
-version `1.19.0.cardputer.zero.7` according to `dpkg --compare-versions`.
+The current candidate is Companion `1.19.0`, GUI `0.3.0`, Debian
+`1.19.0.gui0.3.0`, package revision `0`. It supersedes the published Debian
+version `1.19.0.gui0.2.1` according to `dpkg --compare-versions`.
 
 ## Build and update workflow
 

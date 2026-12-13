@@ -1,6 +1,6 @@
 # First-time setup on CardputerZero
 
-This guide describes the `v1.19.0-gui0.2.1` review candidate. It is not a claim
+This guide describes the `v1.19.0-gui0.3.0` review candidate. It is not a claim
 that the candidate App Store package has been built or published. The English and Polish
 labels below are the labels used by the current GUI.
 
@@ -54,10 +54,12 @@ the wizard. Select **Frequency** (*Częstotliwość*), **Bandwidth** (*Pasmo*),
   (*Zastosuj zmiany*) to write and verify the profile, or Cancel to discard it.
   Other radio parameters remain at their current values.
 
-To adjust only routing-related radio settings, use **Setup → Radio setup →
-Network (path, scope)** (*Ustawienia → Ustawienia radia → Sieć (trasa,
-zakres)*). It edits path-hash length and Flood scope without changing the radio
-profile or node name.
+To adjust routing settings without running the wizard, use **Setup → Radio
+setup → Path hash length** (*Ustawienia → Ustawienia radia → Długość skrótu
+trasy*) or **Setup → Radio setup → Region Scope** (*Ustawienia → Ustawienia
+radia → Zakres regionu*). The Region Scope screen keeps the saved list separate
+from the outgoing default: discover from repeaters, add or remove a region, and
+choose or clear the default at any time.
 
 ## GPS and location tools
 

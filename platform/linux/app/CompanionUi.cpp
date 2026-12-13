@@ -50,6 +50,24 @@ constexpr size_t kReadingMessageRows = 4;
 constexpr size_t kComposerMessageRows = 4;
 constexpr size_t kMessageRowHeight = 26;
 constexpr size_t kMaxRepeaterDiscoveryResults = 64;
+bool cardputerZeroSymbol(int code, char& symbol) {
+  // The built-in TCA8418 keyboard's blue Sym layer emits dedicated Linux
+  // keycodes. These intentionally differ from the normal key/Shift mapping.
+  // Keep this mapping device-scoped because several codes are keypad keys on
+  // standard external keyboards.
+  static constexpr std::pair<int, char> symbols[] = {
+      {26, '!'}, {27, '@'}, {39, '#'}, {40, '$'}, {41, '%'}, {43, '^'},
+      {51, '&'}, {52, '*'}, {53, '('}, {94, ')'}, {55, '~'}, {69, '`'},
+      {70, '_'}, {71, '-'}, {72, '+'}, {73, '='}, {74, '['}, {75, ']'},
+      {76, '{'}, {77, '}'}, {79, ';'}, {80, ':'}, {81, '\''}, {82, '"'},
+      {83, '<'}, {85, '>'}, {86, '\\'}, {89, '|'}, {90, ','}, {91, '.'},
+      {92, '/'}, {93, '?'}};
+  const auto found = std::find_if(std::begin(symbols), std::end(symbols),
+      [code](const auto& entry) { return entry.first == code; });
+  if (found == std::end(symbols)) return false;
+  symbol = found->second;
+  return true;
+}
 lv_color_t kBg = lv_color_hex(0x0b1119);
 lv_color_t kPanel = lv_color_hex(0x121d29);
 lv_color_t kRow = lv_color_hex(0x172535);
@@ -440,14 +458,41 @@ std::string messageDateTime(uint32_t timestamp, UiLanguage language) {
   const std::time_t raw = static_cast<std::time_t>(timestamp);
   std::tm value{};
   if (!localtime_r(&raw, &value)) return uiText(language, "message.unknown_time");
+  const std::time_t now_raw = std::time(nullptr);
+  std::tm today{};
+  if (!localtime_r(&now_raw, &today)) return uiText(language, "message.unknown_time");
   char text[24]{};
-  std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &value);
+  if (value.tm_year == today.tm_year && value.tm_yday == today.tm_yday) {
+    std::strftime(text, sizeof(text), "%H:%M", &value);
+  } else {
+    static constexpr const char* english_months[] = {
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static constexpr const char* polish_months[] = {
+      "sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"};
+    char date[8]{};
+    std::strftime(date, sizeof(date), "%d", &value);
+    if (value.tm_mon < 0 || value.tm_mon >= 12) return uiText(language, "message.unknown_time");
+    std::snprintf(text, sizeof(text), "%s/%s %02d:%02d", date,
+        language == kPolishLanguage ? polish_months[value.tm_mon] : english_months[value.tm_mon],
+        value.tm_hour, value.tm_min);
+  }
   return text;
 }
 
-std::string messageHops(uint8_t path_len) {
-  if (path_len == 0xff) return "?h";
-  return std::to_string(path_len) + "h";
+std::string messageRouteMetadata(uint32_t timestamp, uint8_t path_len, UiLanguage language,
+                                const std::string& scope) {
+  std::string result = messageDateTime(timestamp, language);
+  if (path_len != 0xff) {
+    const unsigned hops = path_len & 0x3f;
+    const unsigned width = (path_len >> 6) + 1;
+    if (!result.empty()) result += " · ";
+    result += std::to_string(hops) + " hops";
+    const char* width_key = language == kPolishLanguage && width == 1
+        ? "message.hash_byte_one" : "message.hash_bytes";
+    result += " · " + uiFormat(language, width_key, {{"count", std::to_string(width)}});
+  }
+  if (!scope.empty()) result += " · " + scope;
+  return result;
 }
 
 std::pair<std::string, std::string> messageDisplayParts(const UiMessage& message,
@@ -562,7 +607,8 @@ bool parseSmallInteger(std::string_view text, uint32_t& value) {
 
 CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channels,
                          std::string state_directory,
-                         std::vector<uint8_t> companion_public_key)
+                         std::vector<uint8_t> companion_public_key,
+                         std::string known_scope_store_path)
     : companion_(companion),
       keyboard_layout_store_(state_directory.empty() ? std::string() : state_directory + "/keyboard-layout"),
       language_store_(state_directory.empty() ? std::string() : state_directory + "/language"),
@@ -570,6 +616,7 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
       history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       direct_history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       repeater_login_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
+      known_scope_store_(std::move(known_scope_store_path)),
       channels_(std::move(channels)) {
   const std::string state_directory_resolved = state_directory.empty()
       ? ChannelHistoryStore::defaultDirectory() : state_directory;
@@ -580,6 +627,7 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
   language_ = language_store_.load();
   language_selection_ = uiLanguageIndex(language_);
   theme_ = theme_store_.load();
+  known_flood_scopes_ = known_scope_store_.load(scope_settings_error_);
   theme_selection_ = theme_ == UiTheme::Dusk ? 1 : theme_ == UiTheme::Paper ? 2 : 0;
   applyPalette(theme_);
   setCompanionPublicKey(companion_public_key);
@@ -635,7 +683,7 @@ const std::vector<UiMessage>& CompanionUi::messages() const {
   if (found != channel_history_indexes_.end()) {
     std::vector<StoredUiMessage> stored;
     if (history_store_.loadPage(found->second, 0, found->second.record_offsets.size(), stored, error))
-      for (auto& m : stored) messages_test_cache_.push_back({std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel", m.outgoing, m.timestamp});
+      for (auto& m : stored) messages_test_cache_.push_back({std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel", m.outgoing, m.timestamp, m.path_len, 0, 0, std::move(m.scope)});
     auto pending = history_.find(slot);
     if (pending != history_.end()) messages_test_cache_.insert(messages_test_cache_.end(), pending->second.begin(), pending->second.end());
     return messages_test_cache_;
@@ -693,7 +741,7 @@ const UiMessage& CompanionUi::messageAt(size_t message_index) const {
         std::vector<StoredUiMessage> page;
         const size_t take = std::min(page_size, persisted_count - page_start);
         if (history_store_.loadPage(index->second, page_start, take, page, error))
-          for (auto& m : page) message_page_cache_.push_back({std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel", m.outgoing, m.timestamp});
+          for (auto& m : page) message_page_cache_.push_back({std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel", m.outgoing, m.timestamp, m.path_len, 0, 0, std::move(m.scope)});
         else status_ = "History unavailable: " + error;
       }
     }
@@ -919,10 +967,242 @@ void CompanionUi::updateStatusHeader(bool companion_ready) {
     cancelSharePosition("share.connection_lost");
   if (changed && !companion_ready_ && advert_location_active_)
     cancelAdvertLocation();
+  if (changed && companion_ready_ && screen_ == UiScreen::RadioSetupMenu) {
+    std::string error;
+    refreshActiveFloodScope(error);
+    render();
+  }
   if (status_header_) status_header_->pollDeviceStatus(companion_ready);
   if (changed && (screen_ == UiScreen::Service || screen_ == UiScreen::CompanionMenu)) {
     if (companion_ready) requestSetupGpsStatus();
     render();
+  }
+}
+
+void CompanionUi::setKnownFloodScope(std::string name, std::vector<uint8_t> key) {
+  active_flood_scope_name_ = std::move(name);
+  if (active_flood_scope_name_.empty() || key.size() != 16) return;
+  auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+      [&](const KnownFloodScope& scope) { return scope.name == active_flood_scope_name_; });
+  if (found == known_flood_scopes_.end())
+    known_flood_scopes_.push_back({active_flood_scope_name_, std::move(key)});
+  else
+    found->key = std::move(key);
+  persistKnownScopes();
+}
+
+void CompanionUi::persistKnownScopes() {
+  std::string error;
+  if (!known_scope_store_.save(known_flood_scopes_, error)) scope_settings_error_ = std::move(error);
+  else scope_settings_error_.clear();
+}
+
+bool CompanionUi::refreshActiveFloodScope(std::string& error) {
+  if (!companion_ready_) {
+    error = tr("status.connection_not_ready");
+    return false;
+  }
+  RadioSetupSettings effective;
+  if (!companion_.readRadioSetup(effective, error)) return false;
+  radio_setup_live_ = effective;
+  active_flood_scope_name_ = effective.flood_scope_name;
+  if (active_flood_scope_name_.empty() || effective.flood_scope_key.size() != 16) return true;
+  auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+      [&](const KnownFloodScope& scope) { return scope.name == active_flood_scope_name_; });
+  if (found == known_flood_scopes_.end()) {
+    known_flood_scopes_.push_back({active_flood_scope_name_, effective.flood_scope_key});
+    persistKnownScopes();
+  } else if (found->key != effective.flood_scope_key) {
+    found->key = effective.flood_scope_key;
+    persistKnownScopes();
+  }
+  return true;
+}
+
+void CompanionUi::openRadioScopeManager(bool standalone) {
+  if (standalone) {
+    std::string error;
+    if (!refreshActiveFloodScope(error)) {
+      radio_setup_result_ = "radio.apply_failed";
+      radio_setup_error_ = error.empty() ? tr("status.connection_not_ready") : error;
+      radio_scope_standalone_ = true;
+      screen_ = UiScreen::RadioSetupResult;
+      render();
+      return;
+    }
+  } else if (!radio_setup_live_.flood_scope_name.empty() &&
+             radio_setup_live_.flood_scope_key.size() == 16) {
+    active_flood_scope_name_ = radio_setup_live_.flood_scope_name;
+    auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+        [&](const KnownFloodScope& scope) { return scope.name == radio_setup_live_.flood_scope_name; });
+    if (found == known_flood_scopes_.end()) {
+      known_flood_scopes_.push_back({radio_setup_live_.flood_scope_name,
+                                     radio_setup_live_.flood_scope_key});
+      persistKnownScopes();
+    } else {
+      if (found->key != radio_setup_live_.flood_scope_key) {
+        found->key = radio_setup_live_.flood_scope_key;
+        persistKnownScopes();
+      }
+    }
+  }
+  if (!standalone) active_flood_scope_name_ = radio_setup_live_.flood_scope_name;
+  if (standalone) {
+    radio_setup_pending_ = radio_setup_live_;
+    radio_setup_active_ = true;
+  }
+  const std::string selected_default = standalone ? active_flood_scope_name_
+      : radio_setup_pending_.flood_scope_name;
+  size_t selected_index = 0;
+  if (!selected_default.empty()) {
+    auto selected = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+        [&](const KnownFloodScope& scope) { return scope.name == selected_default; });
+    if (selected != known_flood_scopes_.end())
+      selected_index = static_cast<size_t>(selected - known_flood_scopes_.begin());
+  }
+  radio_scope_standalone_ = standalone;
+  radio_scope_selected_scope_ = selected_index;
+  radio_scope_selection_ = known_flood_scopes_.empty() ? 0 : selected_index;
+  radio_scope_page_offset_ = standalone ? (selected_index / 2) * 2 : selected_index;
+  if (standalone) radio_scope_pending_remove_name_.clear();
+  radio_scope_remove_candidate_name_.clear();
+  radio_setup_error_.clear();
+  radio_scope_outcome_key_.clear();
+  radio_scope_added_count_ = 0;
+  screen_ = UiScreen::RadioSetupScope;
+  render();
+}
+
+bool CompanionUi::activateKnownScope(const KnownFloodScope& scope) {
+  std::string command_error;
+  companion_.setDefaultFloodScope(scope.name, scope.key, command_error);
+  RadioSetupSettings effective;
+  std::string read_error;
+  if (!companion_.readRadioSetup(effective, read_error)) {
+    scope_settings_error_ = read_error.empty() ? "radio.scope_verify_failed" : read_error;
+    render();
+    return false;
+  }
+  radio_setup_live_ = effective;
+  radio_setup_pending_ = effective;
+  active_flood_scope_name_ = effective.flood_scope_name;
+  auto selected = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+      [&](const KnownFloodScope& item) { return item.name == active_flood_scope_name_; });
+  if (selected != known_flood_scopes_.end())
+    radio_scope_selected_scope_ = static_cast<size_t>(selected - known_flood_scopes_.begin());
+  if (effective.flood_scope_name != scope.name || effective.flood_scope_key != scope.key) {
+    scope_settings_error_ = command_error.empty() ? "radio.scope_verify_failed" : command_error;
+    render();
+    return false;
+  }
+  scope_settings_error_.clear();
+  render();
+  return true;
+}
+
+void CompanionUi::removeSelectedKnownScope() {
+  beginRemoveKnownScope();
+}
+
+void CompanionUi::beginRemoveKnownScope() {
+  const size_t count = known_flood_scopes_.size();
+  if (radio_scope_selection_ >= count) return;
+  radio_scope_selected_scope_ = radio_scope_selection_;
+  radio_scope_remove_candidate_name_ = known_flood_scopes_[radio_scope_selected_scope_].name;
+  radio_setup_selection_ = 0;
+  screen_ = UiScreen::RadioScopeRemoveConfirm;
+  render();
+}
+
+void CompanionUi::confirmRemoveKnownScope() {
+  const auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+      [&](const KnownFloodScope& scope) { return scope.name == radio_scope_remove_candidate_name_; });
+  if (found == known_flood_scopes_.end()) {
+    radio_scope_remove_candidate_name_.clear();
+    screen_ = UiScreen::RadioSetupScope;
+    render();
+    return;
+  }
+  const size_t removed_index = static_cast<size_t>(found - known_flood_scopes_.begin());
+  const std::string removed_name = found->name;
+  const bool is_live_default = removed_name == active_flood_scope_name_;
+  const bool is_pending_default = removed_name == radio_setup_pending_.flood_scope_name;
+
+  if (radio_scope_standalone_ && is_live_default) {
+    std::string error;
+    companion_.setDefaultFloodScope({}, {}, error);
+    RadioSetupSettings effective;
+    if (!companion_.readRadioSetup(effective, error) || !effective.flood_scope_name.empty() ||
+        !effective.flood_scope_key.empty()) {
+      scope_settings_error_ = error.empty() ? "radio.scope_verify_failed" : error;
+      radio_scope_remove_candidate_name_.clear();
+      screen_ = UiScreen::RadioSetupScope;
+      render();
+      return;
+    }
+    radio_setup_live_ = effective;
+    radio_setup_pending_ = effective;
+    active_flood_scope_name_.clear();
+  } else if (!radio_scope_standalone_ &&
+             (is_live_default || is_pending_default)) {
+    if (!radio_scope_pending_remove_name_.empty() &&
+        radio_scope_pending_remove_name_ != removed_name) {
+      scope_settings_error_ = "radio.pending_removal_exists";
+      radio_scope_remove_candidate_name_.clear();
+      screen_ = UiScreen::RadioSetupScope;
+      render();
+      return;
+    }
+    radio_scope_pending_remove_name_ = removed_name;
+    if (is_pending_default) {
+      radio_setup_pending_.flood_scope_name.clear();
+      radio_setup_pending_.flood_scope_key.clear();
+    }
+    radio_scope_remove_candidate_name_.clear();
+    scope_settings_error_.clear();
+    screen_ = UiScreen::RadioSetupScope;
+    render();
+    return;
+  }
+
+  known_flood_scopes_.erase(known_flood_scopes_.begin() +
+      static_cast<std::ptrdiff_t>(removed_index));
+  if (!radio_scope_standalone_ && is_pending_default) {
+    radio_setup_pending_.flood_scope_name.clear();
+    radio_setup_pending_.flood_scope_key.clear();
+  }
+  persistKnownScopes();
+  radio_scope_remove_candidate_name_.clear();
+  const size_t count = known_flood_scopes_.size();
+  if (count == 0) {
+    radio_scope_selection_ = 0; // Discover remains the first focused action.
+    radio_scope_selected_scope_ = 0;
+    radio_scope_page_offset_ = 0;
+  } else {
+    radio_scope_selection_ = std::min(removed_index, count - 1);
+    radio_scope_selected_scope_ = radio_scope_selection_;
+    radio_scope_page_offset_ = offsetForVisibleSelection(radio_scope_selection_,
+        radio_scope_page_offset_, count, radio_scope_standalone_ ? 2 : 1);
+  }
+  screen_ = UiScreen::RadioSetupScope;
+  render();
+}
+
+void CompanionUi::ingestChannelRxLogs() {
+  const auto now = std::chrono::steady_clock::now();
+  constexpr auto max_age = std::chrono::seconds(30);
+  auto frames = companion_.takeRxLogFrames();
+  for (auto& received : frames) {
+    const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now - received.received).count();
+    if (age > std::chrono::duration_cast<std::chrono::milliseconds>(max_age).count()) continue;
+    if (channel_rx_logs_.size() == 256) {
+      channel_rx_logs_.pop_front();
+    }
+    channel_rx_logs_.push_back(std::move(received));
+  }
+  while (!channel_rx_logs_.empty() && now - channel_rx_logs_.front().received > max_age) {
+    channel_rx_logs_.pop_front();
   }
 }
 
@@ -1299,6 +1579,10 @@ void CompanionUi::key(UiKey key_value) {
       if (service_selection_ == 0) {
         radio_setup_menu_selection_ = 0;
         screen_ = UiScreen::RadioSetupMenu;
+        if (companion_ready_) {
+          std::string error;
+          refreshActiveFloodScope(error);
+        }
         render();
       } else if (service_selection_ == 1) {
         companion_menu_selection_ = 0;
@@ -1353,13 +1637,14 @@ void CompanionUi::key(UiKey key_value) {
     if (key_value == UiKey::Back) { screen_ = UiScreen::Service; render(); return; }
     if (key_value == UiKey::Up || key_value == UiKey::Down) {
       radio_setup_menu_selection_ = key_value == UiKey::Up
-          ? (radio_setup_menu_selection_ + 2) % 3
-          : (radio_setup_menu_selection_ + 1) % 3;
+          ? (radio_setup_menu_selection_ + 3) % 4
+          : (radio_setup_menu_selection_ + 1) % 4;
       render();
     } else if (key_value == UiKey::Enter) {
       if (radio_setup_menu_selection_ == 0) beginRadioSetup(false);
       else if (radio_setup_menu_selection_ == 1) beginRadioProfileEditor(true);
-      else beginRadioSetup(false, true);
+      else if (radio_setup_menu_selection_ == 2) beginRadioSetup(false, true);
+      else openRadioScopeManager(true);
     }
     return;
   }
@@ -1530,7 +1815,10 @@ void CompanionUi::key(UiKey key_value) {
     return;
   }
   if (screen_ == UiScreen::RadioSetupProfiles) {
-    if (key_value == UiKey::Back) { screen_ = UiScreen::RadioSetupName; render(); return; }
+    if (key_value == UiKey::Back) {
+      screen_ = UiScreen::RadioSetupName;
+      render(); return;
+    }
     if (key_value == UiKey::Up || key_value == UiKey::Down) {
       radio_profile_selection_ = key_value == UiKey::Up
           ? (radio_profile_selection_ + kRadioPresets.size()) % (kRadioPresets.size() + 1)
@@ -1569,35 +1857,106 @@ void CompanionUi::key(UiKey key_value) {
       render();
     } else if (key_value == UiKey::Enter) {
       radio_setup_pending_.path_hash_mode = static_cast<uint8_t>(radio_hash_selection_);
-      radio_scope_selection_ = 0;
-      screen_ = UiScreen::RadioSetupScope;
-      render();
+      if (radio_setup_network_only_) applyRadioSetup();
+      else openRadioScopeManager(false);
     }
     return;
   }
   if (screen_ == UiScreen::RadioSetupScope) {
-    if (key_value == UiKey::Back) { screen_ = UiScreen::RadioSetupPathHash; render(); return; }
+    if (key_value == UiKey::Back) {
+      if (radio_setup_scan_active_ || radio_scope_queries_outstanding_) {
+        radio_setup_scan_active_ = false;
+        repeater_discovery_state_ = RepeaterDiscoveryState::Idle;
+        radio_setup_queries_pending_ = false;
+        radio_scope_queries_outstanding_ = 0;
+        radio_scope_pending_tag_ = 0;
+        radio_scope_dispatch_pending_ = false;
+        radio_scope_targets_.clear();
+        radio_scope_pending_key_.clear();
+        radio_scope_pending_name_.clear();
+        radio_scope_outcome_key_ = "radio.discovery_cancelled";
+      } else if (radio_scope_standalone_) {
+        screen_ = UiScreen::RadioSetupMenu;
+        radio_setup_active_ = false;
+      } else {
+        radio_scope_pending_remove_name_.clear();
+        screen_ = UiScreen::RadioSetupPathHash;
+      }
+      render(); return;
+    }
+    if (radio_setup_scan_active_ || radio_scope_queries_outstanding_) return;
+    const size_t count = known_flood_scopes_.size();
+    const size_t action_count = radio_scope_standalone_ ? 2 : 3;
+    const size_t total = count + action_count;
     if (key_value == UiKey::Up || key_value == UiKey::Down) {
-      radio_scope_selection_ = key_value == UiKey::Up ? (radio_scope_selection_ + 3) % 4
-                                                      : (radio_scope_selection_ + 1) % 4;
+      radio_scope_selection_ = key_value == UiKey::Up
+          ? (radio_scope_selection_ + total - 1) % total
+          : (radio_scope_selection_ + 1) % total;
+      if (radio_scope_selection_ < count) {
+        radio_scope_selected_scope_ = radio_scope_selection_;
+        radio_scope_page_offset_ = offsetForVisibleSelection(radio_scope_selection_,
+            radio_scope_page_offset_, count, radio_scope_standalone_ ? 2 : 1);
+      }
+      render();
+    } else if (key_value == UiKey::Refresh && radio_scope_selection_ < count) {
+      beginRemoveKnownScope();
+    } else if (key_value == UiKey::Enter) {
+      if (radio_scope_selection_ < count) {
+        radio_scope_selected_scope_ = radio_scope_selection_;
+        const KnownFloodScope& selected = known_flood_scopes_[radio_scope_selected_scope_];
+        if (selected.name == radio_scope_pending_remove_name_) return;
+        const std::string current_default = radio_scope_standalone_
+            ? active_flood_scope_name_ : radio_setup_pending_.flood_scope_name;
+        if (selected.name == current_default) {
+          if (radio_scope_standalone_) {
+            std::string error;
+            companion_.setDefaultFloodScope({}, {}, error);
+            RadioSetupSettings effective;
+            if (!companion_.readRadioSetup(effective, error) ||
+                !effective.flood_scope_name.empty() || !effective.flood_scope_key.empty()) {
+              scope_settings_error_ = error.empty() ? "radio.scope_verify_failed" : error;
+            } else {
+              radio_setup_live_ = effective;
+              radio_setup_pending_ = effective;
+              active_flood_scope_name_.clear();
+              scope_settings_error_.clear();
+            }
+          } else {
+            radio_setup_pending_.flood_scope_name.clear();
+            radio_setup_pending_.flood_scope_key.clear();
+          }
+        } else if (radio_scope_standalone_) {
+          activateKnownScope(selected);
+        } else {
+          radio_setup_pending_.flood_scope_name = selected.name;
+          radio_setup_pending_.flood_scope_key = selected.key;
+        }
+        render();
+      } else {
+        const size_t action = radio_scope_selection_ - count;
+        if (action == 0) {
+          if (!sameRadioParameters(radio_setup_pending_, radio_setup_live_)) {
+            radio_setup_selection_ = 0;
+            screen_ = UiScreen::RadioSetupDiscoveryConfirm;
+            render();
+          } else beginRadioScopeScan();
+        } else if (action == 1) {
+          radio_scope_entry_.clear();
+          radio_setup_error_.clear();
+          screen_ = UiScreen::RadioSetupManualScope;
+          render();
+        } else enterRadioSetupReview();
+      }
+    }
+    return;
+  }
+  if (screen_ == UiScreen::RadioScopeRemoveConfirm) {
+    if (key_value == UiKey::Back) {
+      radio_scope_remove_candidate_name_.clear();
+      screen_ = UiScreen::RadioSetupScope;
       render();
     } else if (key_value == UiKey::Enter) {
-      if (radio_scope_selection_ == 0) {
-        if (!sameRadioParameters(radio_setup_pending_, radio_setup_live_)) {
-          radio_setup_selection_ = 0;
-          screen_ = UiScreen::RadioSetupDiscoveryConfirm;
-          render();
-        } else beginRadioScopeScan();
-      } else if (radio_scope_selection_ == 1) {
-        radio_scope_entry_ = radio_setup_pending_.flood_scope_name;
-        if (!radio_scope_entry_.empty() && radio_scope_entry_.front() == '#')
-          radio_scope_entry_.erase(radio_scope_entry_.begin());
-        screen_ = UiScreen::RadioSetupManualScope; render();
-      } else if (radio_scope_selection_ == 2) {
-        radio_setup_pending_.flood_scope_name.clear();
-        radio_setup_pending_.flood_scope_key.clear();
-        enterRadioSetupReview();
-      } else enterRadioSetupReview();
+      confirmRemoveKnownScope();
     }
     return;
   }
@@ -1617,10 +1976,23 @@ void CompanionUi::key(UiKey key_value) {
       std::array<uint8_t, SHA256::HASH_SIZE> digest{};
       hash.update(hash_name.data(), hash_name.size());
       hash.finalize(digest.data(), digest.size());
-      radio_setup_pending_.flood_scope_name = hash_name;
-      radio_setup_pending_.flood_scope_key.assign(digest.begin(), digest.begin() + 16);
+      KnownFloodScope added{hash_name, std::vector<uint8_t>(digest.begin(), digest.begin() + 16)};
+      auto known = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+          [&](const KnownFloodScope& scope) { return scope.name == added.name; });
+      if (known == known_flood_scopes_.end()) known_flood_scopes_.push_back(added);
+      else known->key = added.key;
+      const size_t selected = static_cast<size_t>(std::find_if(known_flood_scopes_.begin(),
+          known_flood_scopes_.end(), [&](const KnownFloodScope& scope) {
+            return scope.name == added.name;
+          }) - known_flood_scopes_.begin());
+      persistKnownScopes();
       radio_setup_error_.clear();
-      enterRadioSetupReview();
+      radio_scope_selected_scope_ = selected;
+      radio_scope_selection_ = selected;
+      radio_scope_page_offset_ = offsetForVisibleSelection(selected, 0,
+          known_flood_scopes_.size(), radio_scope_standalone_ ? 2 : 1);
+      screen_ = UiScreen::RadioSetupScope;
+      render();
     } else if (key_value == UiKey::Backspace && textarea_) {
       lv_textarea_delete_char(textarea_);
       alignSingleLineInput(textarea_);
@@ -1677,8 +2049,8 @@ void CompanionUi::key(UiKey key_value) {
       render();
       return;
     }
+    if (radio_setup_scan_active_ || radio_scope_queries_outstanding_) return;
     if (radio_scope_choices_.empty()) {
-      if (radio_setup_scan_active_ || radio_scope_queries_outstanding_) return;
       if (key_value == UiKey::Enter) {
         radio_scope_entry_ = radio_setup_pending_.flood_scope_name;
         if (!radio_scope_entry_.empty() && radio_scope_entry_.front() == '#')
@@ -1688,24 +2060,9 @@ void CompanionUi::key(UiKey key_value) {
       }
       return;
     }
-    if (key_value == UiKey::Up || key_value == UiKey::Down) {
-      radio_scope_selection_ = key_value == UiKey::Up
-          ? (radio_scope_selection_ + radio_scope_choices_.size() - 1) % radio_scope_choices_.size()
-          : (radio_scope_selection_ + 1) % radio_scope_choices_.size();
-      radio_scope_page_offset_ = offsetForVisibleSelection(radio_scope_selection_,
-          radio_scope_page_offset_, radio_scope_choices_.size(), 4);
-      render();
-    } else if (key_value == UiKey::Enter) {
-      radio_setup_pending_.flood_scope_name = radio_scope_choices_[radio_scope_selection_].name;
-      radio_setup_pending_.flood_scope_key = radio_scope_choices_[radio_scope_selection_].key;
-      radio_setup_scan_active_ = false;
-      repeater_discovery_state_ = RepeaterDiscoveryState::Idle;
-      radio_setup_queries_pending_ = false;
-      radio_scope_queries_outstanding_ = 0;
-      radio_scope_pending_tag_ = 0;
-      radio_scope_dispatch_pending_ = false;
-      enterRadioSetupReview();
-    }
+    // A completed discovery returns to the shared saved-scope manager. Its
+    // rows and explicit Set as default action are the only selection path.
+    sendNextRadioScopeQuery();
     return;
   }
   if (screen_ == UiScreen::RadioSetupReview) {
@@ -1735,8 +2092,10 @@ void CompanionUi::key(UiKey key_value) {
   if (screen_ == UiScreen::RadioSetupResult) {
     if (key_value == UiKey::Back || key_value == UiKey::Enter) {
       radio_setup_active_ = false;
-      screen_ = radio_setup_network_only_ ? UiScreen::RadioSetupMenu : UiScreen::Service;
+      screen_ = (radio_setup_network_only_ || radio_scope_standalone_)
+          ? UiScreen::RadioSetupMenu : UiScreen::Service;
       radio_setup_network_only_ = false;
+      radio_scope_standalone_ = false;
       render();
     }
     return;
@@ -3044,6 +3403,7 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
   if (incoming.text_type == 1) {
     return;
   }
+  ingestChannelRxLogs();
   if (!incoming.channel) {
     if (incoming.sender_prefix.size() != 6) return;
     const std::string prefix = hex(incoming.sender_prefix.data(), incoming.sender_prefix.size());
@@ -3102,6 +3462,17 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
   if (channel == channels_.end()) return;
   if (incoming_message_activity_) incoming_message_activity_("incoming channel message");
   const uint8_t slot = incoming.channel_index;
+  std::vector<std::vector<uint8_t>> rx_frames;
+  rx_frames.reserve(channel_rx_logs_.size());
+  for (const auto& entry : channel_rx_logs_) rx_frames.push_back(entry.frame);
+  const ChannelScopeResolution scope_resolution = resolveIncomingChannelScope(
+      channels_, rx_frames, incoming.channel_index, incoming.timestamp, incoming.text,
+      known_flood_scopes_);
+  for (auto it = scope_resolution.matching_rx_frames.rbegin();
+       it != scope_resolution.matching_rx_frames.rend(); ++it) {
+    if (*it < channel_rx_logs_.size())
+      channel_rx_logs_.erase(channel_rx_logs_.begin() + static_cast<std::ptrdiff_t>(*it));
+  }
   const bool current = screen_ == UiScreen::Conversation && !direct_conversation_ &&
       selected_channel_ < channels_.size() && channels_[selected_channel_].index == slot;
   const size_t old_count = current ? messageCount() : 0;
@@ -3109,18 +3480,30 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
       (old_count == 0 || selected_message_ >= old_count - 1);
   auto found = channel_history_indexes_.find(slot);
   if (found == channel_history_indexes_.end()) {
-    history_[slot].push_back({incoming.text, "", "Channel", false, incoming.timestamp,
-                              incoming.path_len});
+    UiMessage pending{incoming.text, "", "Channel", false, incoming.timestamp,
+                      incoming.path_len};
+    if (scope_resolution.state == ChannelScopeState::Confirmed)
+      pending.scope = scope_resolution.scope;
+    history_[slot].push_back(std::move(pending));
     ++unread_[slot];
     status_ = "History unavailable";
   } else {
     size_t message_index = 0;
     std::string error;
-    if (!history_store_.append(found->second,
-        {incoming.timestamp, false, "", incoming.text}, message_index, error)) {
-      history_[slot].push_back({incoming.text, "", "Channel", false, incoming.timestamp,
-                                incoming.path_len});
+    StoredUiMessage stored{incoming.timestamp, false, "", incoming.text, incoming.path_len};
+    if (scope_resolution.state == ChannelScopeState::Confirmed)
+      stored.scope = scope_resolution.scope;
+    if (!history_store_.append(found->second, stored, message_index, error)) {
+      UiMessage pending{incoming.text, "", "Channel", false, incoming.timestamp,
+                        incoming.path_len};
+      if (scope_resolution.state == ChannelScopeState::Confirmed)
+        pending.scope = scope_resolution.scope;
+      history_[slot].push_back(std::move(pending));
       status_ = "History save failed: " + error;
+    } else if (scope_resolution.state == ChannelScopeState::Confirmed &&
+               !history_store_.setScope(found->second, message_index,
+                                        scope_resolution.scope, error)) {
+      status_ = "Message scope save failed: " + error;
     }
     if (!current) {
       ++unread_[slot];
@@ -3186,6 +3569,7 @@ void CompanionUi::drainIncomingQueue() {
 void CompanionUi::syncQueuedMessages() { drainIncomingQueue(); }
 
 void CompanionUi::pollCompanion(int timeout_ms) {
+  ingestChannelRxLogs();
   if (radio_scope_dispatch_pending_) {
     radio_scope_dispatch_pending_ = false;
     sendNextRadioScopeQuery();
@@ -3982,13 +4366,16 @@ void CompanionUi::render() {
       case UiScreen::RadioSetupName: header_title = tr("radio.step_name"); break;
       case UiScreen::RadioSetupProfiles: header_title = tr("radio.step_profile"); break;
       case UiScreen::RadioSetupPathHash:
-        header_title = tr(radio_setup_network_only_ ? "radio.network_hash_header" : "radio.step_hash");
+        header_title = tr(radio_setup_network_only_ ? "radio.hash_header" : "radio.step_hash");
         break;
       case UiScreen::RadioSetupScope:
       case UiScreen::RadioSetupManualScope:
       case UiScreen::RadioSetupDiscoveryConfirm:
       case UiScreen::RadioSetupDiscoveryResults:
-        header_title = tr(radio_setup_network_only_ ? "radio.network_scope_header" : "radio.step_scope");
+        header_title = tr(radio_scope_standalone_ ? "radio.scopes_header" : "radio.step_scope");
+        break;
+      case UiScreen::RadioScopeRemoveConfirm:
+        header_title = tr("radio.remove_region_header");
         break;
       case UiScreen::RadioSetupReview:
         header_title = tr(radio_setup_network_only_ ? "radio.network_review_header" : "radio.review_header");
@@ -4017,7 +4404,8 @@ void CompanionUi::render() {
   composer_height_ = editing ? 113 : 26;
   composer_y_ = 143 - composer_height_;
   const bool radio_setup_screen = (screen_ >= UiScreen::RadioSetupName &&
-      screen_ <= UiScreen::RadioSetupResult) || screen_ == UiScreen::RadioProfileEditor ||
+      screen_ <= UiScreen::RadioSetupResult) ||
+      screen_ == UiScreen::RadioProfileEditor ||
       screen_ == UiScreen::RadioProfileConfirm || screen_ == UiScreen::RadioProfileResult ||
       screen_ == UiScreen::RadioProfileOptions;
   const int content_height = full_message ? 140 : conversation ? 113 :
@@ -4100,6 +4488,20 @@ void CompanionUi::render() {
         (status_ == "History save failed" || status_ == "Direct history save failed");
     const bool tools_status = screen_ == UiScreen::Tools && !tools_result_key_.empty();
     const bool channel_status = screen_ == UiScreen::Channels && !channel_notice_key_.empty();
+    std::string region_hint;
+    if (screen_ == UiScreen::RadioSetupScope) {
+      if (radio_setup_scan_active_ || radio_scope_queries_outstanding_)
+        region_hint = tr("hint.region_discovering");
+      else if (radio_scope_selection_ < known_flood_scopes_.size()) {
+        const std::string& selected_name = known_flood_scopes_[radio_scope_selection_].name;
+        const std::string current_default = radio_scope_standalone_
+            ? active_flood_scope_name_ : radio_setup_pending_.flood_scope_name;
+        region_hint = tr(selected_name == current_default
+            ? "hint.region_clear_default" : "hint.region_set_default");
+      } else {
+        region_hint = tr("hint.region_open");
+      }
+    }
     const std::string channel_management_hint = channel_management_state_ == ChannelManagementState::RemoveConfirm
         ? tr("hint.channel_confirm") :
         channel_management_state_ == ChannelManagementState::NameEntry
@@ -4157,6 +4559,8 @@ void CompanionUi::render() {
         screen_ == UiScreen::Service ? tr("hint.setup") :
         screen_ == UiScreen::CompanionMenu ? tr("hint.companion_menu") :
         screen_ == UiScreen::GpsMenu ? tr("hint.gps_menu") :
+        screen_ == UiScreen::RadioScopeRemoveConfirm ? tr("hint.region_remove_confirm") :
+        screen_ == UiScreen::RadioSetupScope ? region_hint :
         (screen_ == UiScreen::RadioSetupName || screen_ == UiScreen::RadioSetupManualScope)
             ? tr("hint.radio_text") :
         screen_ == UiScreen::RadioSetupReview
@@ -4175,7 +4579,7 @@ void CompanionUi::render() {
         screen_ == UiScreen::RadioSetupDiscoveryResults && radio_scope_choices_.empty()
             ? tr("hint.radio_manual") :
         screen_ == UiScreen::RadioSetupProfiles || screen_ == UiScreen::RadioSetupPathHash ||
-        screen_ == UiScreen::RadioSetupScope || screen_ == UiScreen::RadioSetupDiscoveryConfirm ||
+        screen_ == UiScreen::RadioSetupDiscoveryConfirm ||
         screen_ == UiScreen::RadioSetupDiscoveryResults ? tr("hint.radio_select") :
         screen_ == UiScreen::KeyboardSettings || screen_ == UiScreen::LanguageSettings || screen_ == UiScreen::ThemeSettings ? tr("hint.settings") :
         (composer_focused_ ? tr(editor_over_limit ? "hint.composer_blocked" : "hint.composer_send")
@@ -5179,7 +5583,7 @@ void CompanionUi::startRepeaterDiscovery() {
   repeater_discovery_tag_ = 0;
   repeater_discovery_message_ = "Starting scan";
   repeater_discovery_state_ = RepeaterDiscoveryState::Scanning;
-  screen_ = radio_setup_scan_active_ ? UiScreen::RadioSetupDiscoveryResults
+  screen_ = radio_setup_scan_active_ ? UiScreen::RadioSetupScope
                                     : UiScreen::RepeaterDiscovery;
   render();
 
@@ -5261,11 +5665,11 @@ void CompanionUi::handleRepeaterDiscoveryEvent(const Event& event) {
   repeater_discovery_message_ = uiFormat(language_, "discovery.found_count",
       {{"count", std::to_string(repeater_discovery_results_.size())}});
   if (radio_setup_scan_active_) {
-    screen_ = UiScreen::RadioSetupDiscoveryResults;
+    screen_ = UiScreen::RadioSetupScope;
     // Dispatch to the first usable full key as soon as its discovery reply
     // arrives; subsequent replies only queue another candidate.
     sendNextRadioScopeQuery();
-    if (screen_ == UiScreen::RadioSetupDiscoveryResults) render();
+    if (screen_ == UiScreen::RadioSetupScope) render();
   } else if (screen_ == UiScreen::RepeaterDiscovery) {
     render();
   }
@@ -5392,7 +5796,7 @@ void CompanionUi::renderGpsMenu() {
 
 void CompanionUi::renderRadioSetupMenu() {
   static constexpr const char* labels[] = {
-      "radio.menu_wizard", "radio.menu_manual", "radio.menu_network"};
+      "radio.menu_wizard", "radio.menu_profile", "radio.menu_hash", "radio.menu_scopes"};
   lv_obj_t* selected_row = nullptr;
   for (size_t index = 0; index < std::size(labels); ++index) {
     auto* item = lv_obj_create(content_);
@@ -5405,9 +5809,16 @@ void CompanionUi::renderRadioSetupMenu() {
     lv_obj_set_style_border_width(item, selected ? 2 : 1, 0);
     if (selected) selected_row = item;
     label(item, selected ? ">" : " ", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
-    auto* title = label(item, tr(labels[index]).c_str(), 27, 2, 274, 20,
+    const bool is_scopes = index == 3;
+    auto* title = label(item, tr(labels[index]).c_str(), 27, 2, is_scopes ? 178 : 274, 20,
                         &lv_font_montserrat_16, kText);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    if (is_scopes && !active_flood_scope_name_.empty()) {
+      auto* value = label(item, active_flood_scope_name_.c_str(), 210, 3, 91, 18,
+                          &lv_font_montserrat_12, selected ? kAccent : kMuted);
+      lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
+      lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+    }
   }
   if (selected_row) lv_obj_scroll_to_view(selected_row, LV_ANIM_OFF);
 }
@@ -5425,6 +5836,9 @@ bool CompanionUi::beginRadioSetup(bool fresh_wizard, bool network_only) {
   }
   radio_setup_active_ = true;
   radio_setup_fresh_wizard_ = fresh_wizard;
+  radio_scope_standalone_ = false;
+  active_flood_scope_name_ = radio_setup_live_.flood_scope_name;
+  radio_scope_pending_remove_name_.clear();
   radio_setup_pending_ = radio_setup_live_;
   radio_setup_selection_ = 0;
   radio_review_offset_ = 0;
@@ -5619,6 +6033,8 @@ void CompanionUi::cancelRadioSetup(bool restore_early_profile) {
   radio_scope_pending_key_.clear();
   radio_scope_pending_name_.clear();
   radio_setup_early_profile_applied_ = false;
+  radio_scope_pending_remove_name_.clear();
+  radio_scope_standalone_ = false;
   radio_setup_error_.clear();
   screen_ = radio_setup_network_only_ ? UiScreen::RadioSetupMenu : UiScreen::Service;
   radio_setup_network_only_ = false;
@@ -5633,6 +6049,7 @@ void CompanionUi::beginRadioScopeScan() {
   radio_scope_target_index_ = 0;
   radio_scope_discovered_count_ = 0;
   radio_scope_resolved_count_ = 0;
+  radio_scope_added_count_ = 0;
   radio_scope_requests_sent_ = 0;
   radio_scope_valid_replies_ = 0;
   radio_scope_no_scope_replies_ = 0;
@@ -5646,7 +6063,6 @@ void CompanionUi::beginRadioScopeScan() {
   radio_scope_query_error_.clear();
   radio_scope_queries_outstanding_ = 0;
   radio_scope_page_offset_ = 0;
-  radio_scope_selection_ = 0;
   radio_scope_dispatch_pending_ = false;
   radio_setup_scan_active_ = true;
   radio_setup_queries_pending_ = false;
@@ -5654,7 +6070,7 @@ void CompanionUi::beginRadioScopeScan() {
   startRepeaterDiscovery();
   if (repeater_discovery_state_ == RepeaterDiscoveryState::CommandError) {
     radio_setup_scan_active_ = false;
-    radio_setup_error_ = "radio.discovery_error";
+    radio_scope_outcome_key_ = "radio.discovery_error";
     screen_ = UiScreen::RadioSetupScope;
     render();
   }
@@ -5669,24 +6085,20 @@ void CompanionUi::sendNextRadioScopeQuery() {
   if (!radio_setup_active_ || radio_scope_queries_outstanding_) return;
   if (radio_scope_target_index_ >= radio_scope_targets_.size()) {
     if (radio_setup_scan_active_) {
-      screen_ = UiScreen::RadioSetupDiscoveryResults;
+      screen_ = UiScreen::RadioSetupScope;
       render();
       return;
     }
-    if (!radio_scope_choices_.empty()) radio_scope_outcome_key_.clear();
-    else if (radio_scope_discovered_count_ == 0) radio_scope_outcome_key_ = "radio.no_repeaters";
-    else if (radio_scope_resolved_count_ == 0) radio_scope_outcome_key_ = "radio.repeater_key_unavailable";
-    else if (radio_scope_valid_replies_ == 0 && radio_scope_no_reply_count_ > 0)
-      radio_scope_outcome_key_ = "radio.no_reply";
-    else if (radio_scope_valid_replies_ == 0 && radio_scope_invalid_replies_ > 0)
-      radio_scope_outcome_key_ = "radio.invalid_reply";
-    else if (radio_scope_valid_replies_ == 0 && radio_scope_query_errors_ > 0)
-      radio_scope_outcome_key_ = "radio.query_error";
-    else if (radio_scope_valid_replies_ > 0 && radio_scope_no_scope_replies_ > 0)
-      radio_scope_outcome_key_ = "radio.repeater_no_scopes";
-    else radio_scope_outcome_key_ = "radio.no_reply";
     radio_setup_queries_pending_ = false;
-    screen_ = UiScreen::RadioSetupDiscoveryResults;
+    radio_scope_outcome_key_ = radio_scope_added_count_ == 0
+        ? "radio.no_new_regions" : "radio.regions_added";
+    // A completed scan leaves focus on Add manually, so an exhausted/empty
+    // scan offers a direct next step while Discover remains pinned above it.
+    radio_scope_selection_ = known_flood_scopes_.size() + 1;
+    radio_scope_page_offset_ = offsetForVisibleSelection(radio_scope_selection_,
+        radio_scope_page_offset_, known_flood_scopes_.size() +
+            (radio_scope_standalone_ ? 2 : 3), radio_scope_standalone_ ? 2 : 1);
+    screen_ = UiScreen::RadioSetupScope;
     render();
     return;
   }
@@ -5711,7 +6123,7 @@ void CompanionUi::sendNextRadioScopeQuery() {
   radio_scope_query_deadline_ = std::chrono::steady_clock::now() +
       std::chrono::milliseconds(wait_ms);
   radio_scope_outcome_key_.clear();
-  screen_ = UiScreen::RadioSetupDiscoveryResults;
+  screen_ = UiScreen::RadioSetupScope;
   render();
 }
 
@@ -5731,6 +6143,7 @@ void CompanionUi::handleRadioScopeResponse(const Event& event) {
     radio_scope_query_error_ = error;
   } else {
     ++radio_scope_valid_replies_;
+    const size_t previous_scope_count = known_flood_scopes_.size();
     size_t accepted_names = 0;
     for (const std::string& received_name : reply.names) {
       // Private '$' regions require a key response that this protocol does not
@@ -5750,8 +6163,17 @@ void CompanionUi::handleRadioScopeResponse(const Event& event) {
                  choice->repeaters.end()) {
         choice->repeaters.push_back(radio_scope_pending_name_);
       }
+      auto known = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+          [&](const KnownFloodScope& item) { return item.name == name; });
+      if (known == known_flood_scopes_.end()) {
+        known_flood_scopes_.push_back({name, std::move(key)});
+        ++radio_scope_added_count_;
+      } else {
+        known->key = std::move(key);
+      }
       ++accepted_names;
     }
+    if (known_flood_scopes_.size() != previous_scope_count) persistKnownScopes();
     if (accepted_names == 0) ++radio_scope_no_scope_replies_;
   }
   radio_scope_queries_outstanding_ = 0;
@@ -5763,7 +6185,7 @@ void CompanionUi::handleRadioScopeResponse(const Event& event) {
   if (!radio_scope_choices_.empty()) {
     // Let the LVGL loop paint the newly available choices before a follow-up
     // TCP command waits for Companion's acknowledgement.
-    screen_ = UiScreen::RadioSetupDiscoveryResults;
+    screen_ = UiScreen::RadioSetupScope;
     render();
     radio_scope_dispatch_pending_ = true;
   } else {
@@ -5837,6 +6259,23 @@ void CompanionUi::applyRadioSetup() {
   if (!hash_ok && !hasFailure("radio.hash")) readbackFailure("radio.hash");
   if (!scope_ok && !hasFailure("radio.scope")) readbackFailure("radio.scope");
   radio_setup_live_ = effective;
+  active_flood_scope_name_ = effective.flood_scope_name;
+  if (!effective.flood_scope_name.empty() && effective.flood_scope_key.size() == 16) {
+    auto known = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+        [&](const KnownFloodScope& item) { return item.name == effective.flood_scope_name; });
+    if (known == known_flood_scopes_.end())
+      known_flood_scopes_.push_back({effective.flood_scope_name, effective.flood_scope_key});
+    else
+      known->key = effective.flood_scope_key;
+  }
+  if (!radio_scope_pending_remove_name_.empty() && scope_ok) {
+    known_flood_scopes_.erase(std::remove_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+        [&](const KnownFloodScope& item) { return item.name == radio_scope_pending_remove_name_; }),
+        known_flood_scopes_.end());
+    radio_scope_pending_remove_name_.clear();
+  radio_scope_remove_candidate_name_.clear();
+  }
+  persistKnownScopes();
   local_node_name_ = effective.node_name;
   radio_setup_result_ = failures.empty() ? "radio.applied" : "radio.apply_failed";
   std::ostringstream details;
@@ -5971,22 +6410,130 @@ void CompanionUi::renderRadioSetup() {
     lv_label_set_long_mode(explanation, LV_LABEL_LONG_DOT);
     std::vector<std::pair<std::string, std::string>> items;
     for (size_t i = 0; i < 3; ++i)
-      items.emplace_back(uiFormat(language_, "radio.hash_bytes", {{"count", std::to_string(i + 1)}}),
+      items.emplace_back(uiFormat(language_, i == 0 ? "radio.hash_byte_one" : "radio.hash_bytes",
+                                  {{"count", std::to_string(i + 1)}}),
                          i == radio_setup_pending_.path_hash_mode ? tr("setup.active") : "");
     picker(items, radio_hash_selection_, 0, 22, 26, 25);
     return;
   }
   if (screen_ == UiScreen::RadioSetupScope) {
-    auto* explanation = label(content_, tr("radio.explain_scope").c_str(),
-        8, 0, 294, 17, &lv_font_montserrat_12, kMuted);
-    lv_label_set_long_mode(explanation, LV_LABEL_LONG_DOT);
-    const std::vector<std::pair<std::string, std::string>> items{
-      {tr("radio.discover"), ""}, {tr("radio.manual"), ""},
-      {tr("radio.no_scope"), ""}, {tr("radio.review"), ""}};
-    picker(items, radio_scope_selection_, 0, 18, 22, 21);
-    if (!radio_setup_pending_.flood_scope_name.empty())
-      label(content_, radio_setup_pending_.flood_scope_name.c_str(), 8, 101, 294, 12,
-            &lv_font_montserrat_12, kMuted);
+    const size_t count = known_flood_scopes_.size();
+    const bool wizard = !radio_scope_standalone_;
+    const size_t visible = wizard ? 1 : 2;
+    const int list_top = 28;
+    const int list_height = static_cast<int>(visible) * 18;
+    const int actions_top = list_top + list_height;
+    const std::string default_name = wizard ? radio_setup_pending_.flood_scope_name
+                                             : active_flood_scope_name_;
+    const std::string default_text = uiFormat(language_, "radio.default_region",
+        {{"name", default_name.empty() ? tr("radio.no_region") : default_name}});
+    auto* default_label = label(content_, default_text.c_str(), 6, 0, 297, 15,
+        &lv_font_montserrat_12, kAccent);
+    lv_label_set_long_mode(default_label, LV_LABEL_LONG_DOT);
+    label(content_, tr("radio.saved_regions").c_str(), 6, 15, 294, 12,
+          &lv_font_montserrat_12, kMuted);
+
+    auto* list = lv_obj_create(content_);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 1, list_top);
+    lv_obj_set_size(list, 308, list_height);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_t* focused_region_row = nullptr;
+    if (radio_setup_scan_active_ || radio_scope_queries_outstanding_) {
+      auto* searching = label(list, tr("radio.discovering_regions").c_str(),
+          4, 1, 298, 17, &lv_font_montserrat_14, kAccent);
+      lv_label_set_long_mode(searching, LV_LABEL_LONG_DOT);
+    } else if (known_flood_scopes_.empty()) {
+      label(list, tr("radio.no_saved_regions").c_str(), 4, 1, 298, 17,
+            &lv_font_montserrat_14, kMuted);
+    } else {
+      for (size_t index = 0; index < count; ++index) {
+        const auto& scope = known_flood_scopes_[index];
+        auto* item = lv_obj_create(list);
+        lv_obj_remove_style_all(item);
+        lv_obj_set_pos(item, 1, static_cast<int>(index) * 18);
+        lv_obj_set_size(item, 306, 17);
+        const bool focused = radio_scope_selection_ == index;
+        stylePanel(item, focused ? kFocus : kRow);
+        lv_obj_set_style_border_color(item, focused ? kAccent : kLine, 0);
+        lv_obj_set_style_border_width(item, focused ? 2 : 1, 0);
+        label(item, focused ? ">" : " ", 4, 0, 15, 18,
+              &lv_font_montserrat_14, kAccent);
+        auto* name = label(item, scope.name.c_str(), 20, 0,
+            scope.name == default_name || scope.name == radio_scope_pending_remove_name_ ? 171 : 280,
+            18, &lv_font_montserrat_14, kText);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        if (scope.name == radio_scope_pending_remove_name_) {
+          auto* marker = label(item, tr("radio.pending_removal").c_str(),
+              194, 0, 106, 18, &lv_font_montserrat_10, kWarning);
+          lv_obj_set_style_text_align(marker, LV_TEXT_ALIGN_RIGHT, 0);
+          lv_label_set_long_mode(marker, LV_LABEL_LONG_DOT);
+        } else if (scope.name == default_name) {
+          auto* marker = label(item, tr("radio.default").c_str(),
+              212, 0, 88, 18, &lv_font_montserrat_10, kAccent);
+          lv_obj_set_style_text_align(marker, LV_TEXT_ALIGN_RIGHT, 0);
+          lv_label_set_long_mode(marker, LV_LABEL_LONG_DOT);
+        }
+        if (focused) focused_region_row = item;
+      }
+    }
+    if (focused_region_row) {
+      lv_obj_update_layout(list);
+      lv_obj_scroll_to_view(focused_region_row, LV_ANIM_OFF);
+    }
+
+    label(content_, tr("radio.actions").c_str(), 6, actions_top, 120, 12,
+          &lv_font_montserrat_12, kMuted);
+    std::string action_status;
+    if (!scope_settings_error_.empty()) {
+      action_status = scope_settings_error_.compare(0, 6, "radio.") == 0
+          ? tr(scope_settings_error_.c_str()) : scope_settings_error_;
+    } else if (!radio_scope_outcome_key_.empty()) {
+      action_status = radio_scope_outcome_key_ == "radio.regions_added"
+          ? uiFormat(language_, radio_scope_outcome_key_.c_str(),
+                     {{"count", std::to_string(radio_scope_added_count_)}})
+          : tr(radio_scope_outcome_key_.c_str());
+    }
+    if (!action_status.empty()) {
+      auto* status = label(content_, action_status.c_str(), 120, actions_top,
+          183, 12, &lv_font_montserrat_10,
+          scope_settings_error_.empty() ? kAccent : kError);
+      lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_RIGHT, 0);
+      lv_label_set_long_mode(status, LV_LABEL_LONG_DOT);
+    }
+    const std::vector<std::string> actions = wizard
+        ? std::vector<std::string>{tr("radio.discover"), tr("radio.add_manually"),
+                                   tr("radio.review_header")}
+        : std::vector<std::string>{tr("radio.discover"), tr("radio.add_manually")};
+    const int row_top = actions_top + 12;
+    for (size_t action = 0; action < actions.size(); ++action) {
+      const size_t index = count + action;
+      auto* item = lv_obj_create(content_);
+      lv_obj_remove_style_all(item);
+      lv_obj_set_pos(item, 1, row_top + static_cast<int>(action) * 18);
+      lv_obj_set_size(item, 308, 17);
+      const bool focused = !radio_setup_scan_active_ && !radio_scope_queries_outstanding_ &&
+                           radio_scope_selection_ == index;
+      stylePanel(item, focused ? kFocus : kRow);
+      lv_obj_set_style_border_color(item, focused ? kAccent : kLine, 0);
+      lv_obj_set_style_border_width(item, focused ? 2 : 1, 0);
+      label(item, focused ? ">" : " ", 4, 0, 15, 18,
+            &lv_font_montserrat_14, kAccent);
+      auto* title = label(item, actions[action].c_str(), 20, 0, 280, 18,
+                          &lv_font_montserrat_14, kText);
+      lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    }
+    return;
+  }
+  if (screen_ == UiScreen::RadioScopeRemoveConfirm) {
+    const std::string prompt = uiFormat(language_, "radio.remove_region_prompt",
+        {{"name", radio_scope_remove_candidate_name_}});
+    auto* text = label(content_, prompt.c_str(), 8, 20, 294, 54,
+        &lv_font_montserrat_16, kText);
+    lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
     return;
   }
   if (screen_ == UiScreen::RadioSetupDiscoveryConfirm) {
@@ -6006,21 +6553,14 @@ void CompanionUi::renderRadioSetup() {
     return;
   }
   if (screen_ == UiScreen::RadioSetupDiscoveryResults) {
-    if (radio_scope_choices_.empty()) {
-      const bool searching = radio_setup_scan_active_ || radio_scope_queries_outstanding_;
-      const std::string status = searching
-          ? tr("radio.searching_scopes")
-          : tr(radio_scope_outcome_key_.empty() ? "radio.no_reply" : radio_scope_outcome_key_.c_str());
+    const bool searching = radio_setup_scan_active_ || radio_scope_queries_outstanding_;
+    if (searching || radio_scope_choices_.empty()) {
+      const std::string status = searching ? tr("radio.searching_scopes") :
+          tr(radio_scope_outcome_key_.empty() ? "radio.no_reply" : radio_scope_outcome_key_.c_str());
       auto* text = label(content_, status.c_str(), 8, 18, 294, 52,
           &lv_font_montserrat_16, searching ? kAccent : kWarning);
       lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
       return;
-    }
-    const bool searching = radio_setup_scan_active_ || radio_scope_queries_outstanding_;
-    if (searching) {
-      auto* progress = label(content_, tr("radio.searching_scopes").c_str(),
-          8, 0, 294, 16, &lv_font_montserrat_12, kAccent);
-      lv_label_set_long_mode(progress, LV_LABEL_LONG_DOT);
     }
     const size_t visible = 4;
     const int row_top = searching ? 17 : 1;
@@ -6642,17 +7182,11 @@ void CompanionUi::renderConversation() {
     const bool delivered = direct_conversation_ && message.outgoing && message.state == "Delivered";
     const bool failed = message.outgoing && message.state == "Failed";
     addDeliveryIndicator(metadata_panel, 286, 10, delivered, failed);
-    std::string timing;
-    if (direct_conversation_) {
-      timing = message.outgoing
-          ? uiFormat(language_, "message.sent_time", {{"time", messageDateTime(message.timestamp, language_)}})
-          : uiFormat(language_, "message.received_times", {{"sent", messageDateTime(message.timestamp, language_)},
-                                                             {"received", messageDateTime(message.received_timestamp, language_)}});
-    } else {
-      timing = uiFormat(language_, "message.sent_rx_time", {{"time", messageDateTime(message.timestamp, language_)},
-                                                              {"hops", messageHops(message.path_len)}});
-    }
-    label(metadata_panel, timing.c_str(), 6, 17, 296, 14, &lv_font_montserrat_10, kMuted);
+    const std::string metadata = messageRouteMetadata(message.timestamp, message.path_len,
+                                                        language_, message.scope);
+    auto* metadata_label = label(metadata_panel, metadata.c_str(), 6, 17, 296, 14,
+                                 &lv_font_montserrat_10, kMuted);
+    lv_label_set_long_mode(metadata_label, LV_LABEL_LONG_DOT);
 
     detail_scroll_ = lv_obj_create(content_);
     lv_obj_remove_style_all(detail_scroll_);
@@ -6798,13 +7332,25 @@ bool EvdevKeyboard::openDevice(const std::string& path, std::string& error) {
     close();
     return false;
   }
+  char device_name[256]{};
+  if (::ioctl(fd_, EVIOCGNAME(sizeof(device_name)), device_name) >= 0) {
+    std::string normalized(device_name);
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    cardputer_zero_keyboard_ = normalized.find("tca8418") != std::string::npos;
+  }
   return true;
 }
-void EvdevKeyboard::close() { if (fd_ >= 0) ::close(fd_); fd_ = -1; }
+void EvdevKeyboard::close() {
+  if (fd_ >= 0) ::close(fd_);
+  fd_ = -1;
+  cardputer_zero_keyboard_ = false;
+}
 
 bool EvdevKeyboard::dispatchKeyEvent(int code, int value, bool shift, bool compose,
                                     CompanionUi& ui, bool fn,
-                                    DisplaySleepControl* display_sleep) {
+                                    DisplaySleepControl* display_sleep,
+                                    bool cardputer_zero_keyboard) {
   auto held = std::find(held_keys_.begin(), held_keys_.end(), code);
   if (value == 1 || value == 2) {
     if (held == held_keys_.end()) held_keys_.push_back(code);
@@ -6841,11 +7387,13 @@ bool EvdevKeyboard::dispatchKeyEvent(int code, int value, bool shift, bool compo
     enter_down_ = true;
   }
   const bool physical_fn = fn || std::find(held_keys_.begin(), held_keys_.end(), KEY_FN) != held_keys_.end();
-  return keyEvent(code, value, shift, compose, ui, physical_fn, left_alt_, ui.keyboardLayout());
+  return keyEvent(code, value, shift, compose, ui, physical_fn, left_alt_, ui.keyboardLayout(),
+                  cardputer_zero_keyboard || cardputer_zero_keyboard_);
 }
 
 bool EvdevKeyboard::keyEvent(int code, int value, bool shift, bool compose, CompanionUi& ui,
-                             bool fn, bool alt, KeyboardLayout layout) {
+                             bool fn, bool alt, KeyboardLayout layout,
+                             bool cardputer_zero_keyboard) {
   if (value == 0) return true;
   // Linux value=2 is key repeat. Never let a held Enter re-submit after an
   // accepted send clears the draft, or retry repeatedly while a send fails.
@@ -6856,6 +7404,11 @@ bool EvdevKeyboard::keyEvent(int code, int value, bool shift, bool compose, Comp
     if (code == KEY_X) return nav(UiKey::Down);
     if (code == KEY_Z) return nav(UiKey::Left);
     if (code == KEY_C) return nav(UiKey::Right);
+  }
+  char sym = 0;
+  if (cardputer_zero_keyboard && cardputerZeroSymbol(code, sym)) {
+    if (compose) ui.text(static_cast<uint32_t>(sym));
+    return true; // Sym punctuation is text only while an editor is focused.
   }
   if (layout == KeyboardLayout::PolishProgrammer && alt) {
     static constexpr std::pair<int, std::pair<uint32_t, uint32_t>> polish_keys[] = {
@@ -6933,7 +7486,8 @@ void EvdevKeyboard::poll(CompanionUi& ui, DisplaySleepControl* display_sleep) {
     for (size_t i = 0; i < n; ++i) {
       if (events[i].type != EV_KEY) continue;
       const bool consumed = dispatchKeyEvent(events[i].code, events[i].value,
-          shift_ ^ caps_lock_, ui.textEntryFocused(), ui, false, display_sleep);
+          shift_ ^ caps_lock_, ui.textEntryFocused(), ui, false, display_sleep,
+          cardputer_zero_keyboard_);
       if (events[i].code == KEY_LEFTSHIFT || events[i].code == KEY_RIGHTSHIFT) {
         shift_ = events[i].value != 0; continue;
       }

@@ -51,6 +51,8 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> self_info, device_info;
   std::vector<uint8_t> companion_public_key;
   std::string local_node_name;
+  std::string known_scope_name;
+  std::vector<uint8_t> known_scope_key;
   std::string error;
   uint8_t channel_slots = 8;
   std::vector<Channel> channels;
@@ -71,12 +73,22 @@ int main(int argc, char** argv) {
       contacts_loaded = companion.getContacts(contacts, error, 4000);
       connected = contacts_loaded;
     }
+    if (connected) {
+      RadioSetupSettings radio_settings;
+      std::string scope_error;
+      if (companion.readRadioSetup(radio_settings, scope_error, 1500)) {
+        known_scope_name = std::move(radio_settings.flood_scope_name);
+        known_scope_key = std::move(radio_settings.flood_scope_key);
+      }
+    }
   }
 
   DisplaySleepControl display_sleep;
   std::string display_sleep_error;
   const bool display_sleep_ready = display_sleep.initialize(display_sleep_error);
-  CompanionUi ui(companion, std::move(channels), {}, companion_public_key);
+  CompanionUi ui(companion, std::move(channels), {}, companion_public_key,
+                 KnownFloodScopeStore::defaultPath());
+  ui.setKnownFloodScope(std::move(known_scope_name), std::move(known_scope_key));
   ui.setChannelSlotCount(channel_slots);
   ui.setLocalNodeName(local_node_name);
   ui.setDisplaySleepTimeout(display_sleep.timeoutSeconds());
@@ -191,12 +203,19 @@ int main(int argc, char** argv) {
         reconnect_contacts_loaded = companion.getContacts(reconnect_contacts, reconnect_error, 2000);
         ready = reconnect_contacts_loaded;
       }
+      RadioSetupSettings reconnect_radio_settings;
+      if (ready) {
+        std::string scope_error;
+        companion.readRadioSetup(reconnect_radio_settings, scope_error, 900);
+      }
       if (ready) {
         companion_ready = true;
         if (!reconnect_public_key.empty()) ui.setCompanionPublicKey(reconnect_public_key);
         ui.setLocalNodeName(std::move(reconnect_node_name));
         ui.setChannels(std::move(reconnect_channels));
         ui.setContacts(std::move(reconnect_contacts));
+        ui.setKnownFloodScope(std::move(reconnect_radio_settings.flood_scope_name),
+                              std::move(reconnect_radio_settings.flood_scope_key));
         ui.setStatus("TCP connected");
         ui.syncQueuedMessages();
       } else {

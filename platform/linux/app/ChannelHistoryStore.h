@@ -13,6 +13,8 @@ struct StoredUiMessage {
   bool outgoing = false;
   std::string state;
   std::string text;
+  uint8_t path_len = 0xff;
+  std::string scope;
 };
 
 struct ChannelHistory {
@@ -28,6 +30,7 @@ struct ChannelHistoryIndex {
   std::string channel_name;
   std::vector<uint8_t> secret_fingerprint;
   bool file_exists = false;
+  bool path_metadata = false;
   std::string draft;
   uint64_t unread = 0;
   uint64_t unread_offset = 0;
@@ -35,6 +38,8 @@ struct ChannelHistoryIndex {
   uint64_t state_valid_end = 0;
   std::vector<uint64_t> record_offsets;
   std::map<size_t, std::string> state_overrides;
+  uint64_t scope_valid_end = 0;
+  std::map<size_t, std::string> scope_overrides;
 };
 
 // Small, versioned, app-owned atomic snapshot for the first persistent
@@ -71,6 +76,8 @@ class ChannelHistoryStore {
   bool setUnread(ChannelHistoryIndex& index, uint64_t unread, std::string& error) const;
   bool updateState(ChannelHistoryIndex& index, size_t message_index,
                    const std::string& state, std::string& error) const;
+  bool setScope(ChannelHistoryIndex& index, size_t message_index,
+                const std::string& scope, std::string& error) const;
   bool setDraft(ChannelHistoryIndex& index, const std::string& draft, std::string& error) const;
   static std::string defaultDirectory();
 

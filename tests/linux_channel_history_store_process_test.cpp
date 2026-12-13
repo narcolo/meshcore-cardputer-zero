@@ -20,6 +20,9 @@ static void put16(std::vector<uint8_t>& b, uint16_t v) { b.push_back(v); b.push_
 static void put32(std::vector<uint8_t>& b, uint32_t v) {
   for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
 }
+static void put64(std::vector<uint8_t>& b, uint64_t v) {
+  for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
 static uint32_t testCrc(const std::vector<uint8_t>& b) {
   uint32_t crc = 0xffffffffu;
   for (uint8_t byte : b) {
@@ -102,6 +105,25 @@ int main() {
   assert(store.load(key_b, 0, "Test", secret_fingerprint, loaded, matched, error) && matched);
   assert(loaded.unread == 9 && loaded.draft == "draft B" && loaded.messages[0].text == "message B");
 
+  // Newly received channel route metadata survives the append and page-read path.
+  const std::vector<uint8_t> route_key(32, 0x77);
+  const auto route_fp = channelSecretFingerprint(secret.data(), secret.size());
+  ChannelHistoryIndex route_index;
+  assert(store.openPaged(route_key, 0, "Route", route_fp, route_index, matched, error) && matched);
+  StoredUiMessage routed{1700000000, false, "", "routed", 0x43};
+  size_t routed_index = 0;
+  assert(store.append(route_index, routed, routed_index, error) && routed_index == 0);
+  std::vector<StoredUiMessage> routed_page;
+  assert(store.loadPage(route_index, 0, 1, routed_page, error));
+  assert(routed_page.size() == 1 && routed_page[0].path_len == 0x43);
+  assert(store.setScope(route_index, routed_index, "pl-podlasie", error));
+  ChannelHistoryIndex route_reopened;
+  assert(store.openPaged(route_key, 0, "Route", route_fp, route_reopened, matched, error) && matched);
+  assert(store.loadPage(route_reopened, 0, 1, routed_page, error));
+  assert(routed_page.size() == 1 && routed_page[0].scope == "pl-podlasie");
+  assert(store.load(route_key, 0, "Route", route_fp, loaded, matched, error) && matched);
+  assert(loaded.messages.size() == 1 && loaded.messages[0].scope == "pl-podlasie");
+
   // Read a real pre-upgrade MCH2 snapshot (fixed uint16 count/length format).
   const std::string legacy_name = "Legacy";
   const auto legacy_fp = secret_fingerprint;
@@ -122,6 +144,35 @@ int main() {
   assert(store.load(public_key, 6, legacy_name, legacy_fp, loaded, matched, error) && matched);
   assert(loaded.unread == 17 && loaded.draft == "old draft" && loaded.messages.size() == 1 &&
          loaded.messages[0].state == "Accepted" && loaded.messages[0].text == "legacy");
+
+  // MCH3 remains readable after the route-metadata extension. Old records
+  // have no path byte, so they load as unknown and remain eligible for paging.
+  const std::string previous_name = "Previous";
+  const std::string previous_path = path + "/channel-history-v2-" + hexKey(public_key) + "-7-" +
+      hexKey(std::vector<uint8_t>(previous_name.begin(), previous_name.end())) + "-" + hexKey(secret_fingerprint) + ".bin";
+  std::vector<uint8_t> previous{'M', 'C', 'H', '3'};
+  previous.insert(previous.end(), public_key.begin(), public_key.end());
+  previous.push_back(7); previous.push_back(static_cast<uint8_t>(previous_name.size()));
+  previous.insert(previous.end(), secret_fingerprint.begin(), secret_fingerprint.end());
+  put64(previous, 2); put64(previous, 4);
+  previous.insert(previous.end(), previous_name.begin(), previous_name.end());
+  previous.insert(previous.end(), "draft", "draft" + 4);
+  std::vector<uint8_t> previous_record;
+  put32(previous_record, 1234); previous_record.push_back(0); previous_record.push_back(0);
+  put64(previous_record, 7);
+  previous_record.insert(previous_record.end(), "message", "message" + 7);
+  put64(previous, previous_record.size());
+  previous.insert(previous.end(), previous_record.begin(), previous_record.end());
+  put32(previous, testCrc(previous_record));
+  { std::ofstream f(previous_path, std::ios::binary); f.write(reinterpret_cast<const char*>(previous.data()), previous.size()); }
+  assert(store.load(public_key, 7, previous_name, secret_fingerprint, loaded, matched, error) && matched);
+  assert(loaded.messages.size() == 1 && loaded.messages[0].path_len == 0xff &&
+         loaded.messages[0].text == "message");
+  ChannelHistoryIndex previous_index;
+  assert(store.openPaged(public_key, 7, previous_name, secret_fingerprint, previous_index, matched, error) && matched);
+  std::vector<StoredUiMessage> previous_page;
+  assert(store.loadPage(previous_index, 0, 1, previous_page, error));
+  assert(previous_page.size() == 1 && previous_page[0].path_len == 0xff);
 
   // Read the previous MCD1 direct-message snapshot without rewriting it.
   const std::vector<uint8_t> legacy_remote(32, 0x45);

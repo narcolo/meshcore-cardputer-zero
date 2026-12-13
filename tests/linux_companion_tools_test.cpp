@@ -55,6 +55,31 @@ static std::vector<uint8_t> sent(uint32_t ack, uint32_t timeout_ms) {
 }
 
 int main() {
+  // RX_LOG_DATA is retained separately from ordinary UI events, including
+  // when it is interleaved with a queue-sync reply.
+  {
+    FakeTransport io; CompanionTools app(io); std::string error;
+    const std::vector<uint8_t> rx_log{0x88, 0x01, 0x02, 0x34, 0x56};
+    io.incoming.push_back(rx_log);
+    Event event;
+    assert(!app.nextEvent(event, 0));
+    auto logs = app.takeRxLogFrames();
+    assert(logs.size() == 1 && logs.front().frame == rx_log);
+    assert(app.takeRxLogFrames().empty());
+
+    io.on_send = [&](const std::vector<uint8_t>& command) {
+      if (!command.empty() && command[0] == 10) {
+        io.incoming.push_back(rx_log);
+        io.incoming.push_back({10});
+      }
+    };
+    IncomingMessage message; bool available = false;
+    assert(app.syncNextMessage(message, available, error));
+    assert(!available && message.frame == std::vector<uint8_t>({10}));
+    logs = app.takeRxLogFrames();
+    assert(logs.size() == 1 && logs.front().frame == rx_log);
+  }
+
   // GNSS screen request is the read-only CLI diagnostic and the Companion
   // reply is decoded as an asynchronous CLI event.
   {

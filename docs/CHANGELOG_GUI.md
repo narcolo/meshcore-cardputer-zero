@@ -1,5 +1,19 @@
 # CardputerZero GUI changelog
 
+## 0.3.0 — `v1.19.0-gui0.3.0` review candidate
+
+- Added **Setup → Radio setup → Region Scope** to manage saved regions. Discover
+  scopes from repeaters, add or remove a region, and set or clear the outgoing
+  default independently of the radio profile and path-hash length.
+- Opened channel messages can show recorded route details: hops, path-hash
+  width, and a uniquely matched Flood scope. Unknown or ambiguous scopes remain
+  blank; route metadata is saved with the message and survives GUI restarts.
+- Fixed the built-in Cardputer Zero blue **Sym** punctuation layer in message
+  composition and manual Region Scope entry, including `-`, `+`, and `?`.
+
+This candidate keeps Companion at `1.19.0`. Exact-package validation and release
+approval are pending.
+
 ## 0.2.1 — `v1.19.0-gui0.2.1` review candidate
 
 - Corrected **Share my position** destination labels: the built-in Public
@@ -37,5 +51,5 @@ Since GUI 0.1.0 / the published `.6` release:
 - About now displays the upstream Companion version, CardputerZero release,
   and independent GUI version.
 
-This changelog describes GUI changes. GUI `0.2.1` is currently a local review
+This changelog describes GUI changes. GUI `0.3.0` is currently a local review
 candidate; exact-package Store validation and device acceptance remain pending.

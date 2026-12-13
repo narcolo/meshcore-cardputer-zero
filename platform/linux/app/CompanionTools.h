@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <optional>
@@ -24,12 +25,17 @@ class FrameTransport {
 
 enum class EventType { NewAdvert, AdvertUpdated, PathUpdated, SendConfirmed, MessageWaiting, StatusResponse,
                        LoginSuccess, LoginFail, BinaryResponse, ControlData, TraceData, CliReply,
-                       ContactDeleted, ContactsFull, Other };
+                       ContactDeleted, ContactsFull, RxLogData, Other };
 
 struct Event {
   EventType type = EventType::Other;
   std::vector<uint8_t> frame;
   uint64_t sequence = 0;
+};
+
+struct RxLogFrame {
+  std::vector<uint8_t> frame;
+  std::chrono::steady_clock::time_point received;
 };
 
 struct Contact {
@@ -266,6 +272,7 @@ class CompanionTools {
 
   // Wait for a companion event while continuing to process ACKs and expiry.
   bool nextEvent(Event& event, int timeout_ms);
+  std::vector<RxLogFrame> takeRxLogFrames();
   uint64_t latestEventSequence() const { return event_sequence_; }
   bool acceptDiscovered(const std::string& public_key_hex, std::string& error,
                         int timeout_ms = 5000);
@@ -286,6 +293,7 @@ class CompanionTools {
 
   FrameTransport& transport_;
   std::deque<Event> events_;
+  std::deque<RxLogFrame> rx_log_frames_;
   uint64_t event_sequence_ = 0;
   std::map<uint64_t, MessageDiagnostic> messages_;
   std::map<uint32_t, uint64_t> ack_to_message_;

@@ -337,6 +337,7 @@ if(MESHCORE_LINUX_LVGL)
     ${MC}/platform/linux/app/AppVersion.cpp
     ${MC}/platform/linux/app/CompanionTools.cpp
     ${MC}/platform/linux/app/ChannelHistoryStore.cpp
+    ${MC}/platform/linux/app/ChannelMessageScope.cpp
     ${MC}/platform/linux/app/DirectMessageHistoryStore.cpp
     ${MC}/platform/linux/app/RepeaterLoginStore.cpp
     ${MC}/platform/linux/app/DisplaySleepControl.cpp
@@ -344,6 +345,7 @@ if(MESHCORE_LINUX_LVGL)
     ${MC}/platform/linux/app/LanguageStore.cpp
     ${MC}/platform/linux/app/UiTheme.cpp
     ${MC}/platform/linux/app/ThemeStore.cpp
+    ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
     ${MC}/platform/linux/app/UiLocalization.cpp
     ${MC}/platform/linux/app/CompactStatusHeader.cpp
     ${MESHCORE_UI_DICTIONARIES}
@@ -351,6 +353,9 @@ if(MESHCORE_LINUX_LVGL)
     ${MC}/platform/linux/thirdparty/crypto/Crypto.cpp
     ${MC}/platform/linux/thirdparty/crypto/Hash.cpp
     ${MC}/platform/linux/thirdparty/crypto/SHA256.cpp
+    ${MC}/platform/linux/thirdparty/crypto/BlockCipher.cpp
+    ${MC}/platform/linux/thirdparty/crypto/AESCommon.cpp
+    ${MC}/platform/linux/thirdparty/crypto/AES128.cpp
     ${MC}/platform/linux/app/UserServiceControl.cpp
     ${MC}/platform/linux/app/CompanionUi.cpp
     ${MC}/platform/linux/app/meshcore_linux_lvgl_app.cpp)
@@ -484,6 +489,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
       ${MC}/platform/linux/app/AppVersion.cpp
       ${MC}/platform/linux/app/CompanionTools.cpp
       ${MC}/platform/linux/app/ChannelHistoryStore.cpp
+      ${MC}/platform/linux/app/ChannelMessageScope.cpp
       ${MC}/platform/linux/app/DirectMessageHistoryStore.cpp
       ${MC}/platform/linux/app/RepeaterLoginStore.cpp
       ${MC}/platform/linux/app/DisplaySleepControl.cpp
@@ -491,6 +497,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
       ${MC}/platform/linux/app/LanguageStore.cpp
       ${MC}/platform/linux/app/UiTheme.cpp
       ${MC}/platform/linux/app/ThemeStore.cpp
+      ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
       ${MC}/platform/linux/app/UiLocalization.cpp
       ${MC}/platform/linux/app/CompactStatusHeader.cpp
       ${MESHCORE_UI_DICTIONARIES}
@@ -498,6 +505,9 @@ if(MESHCORE_LINUX_TCP_TESTS)
       ${MC}/platform/linux/thirdparty/crypto/Crypto.cpp
       ${MC}/platform/linux/thirdparty/crypto/Hash.cpp
       ${MC}/platform/linux/thirdparty/crypto/SHA256.cpp
+      ${MC}/platform/linux/thirdparty/crypto/BlockCipher.cpp
+      ${MC}/platform/linux/thirdparty/crypto/AESCommon.cpp
+      ${MC}/platform/linux/thirdparty/crypto/AES128.cpp
       ${MC}/platform/linux/app/CompanionUi.cpp)
     target_compile_definitions(linux-lvgl-ui-test PRIVATE
       MESHCORE_APP_VERSION=\"${MESHCORE_APP_VERSION}\"
@@ -525,6 +535,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
         ${MC}/platform/linux/app/LanguageStore.cpp
         ${MC}/platform/linux/app/UiTheme.cpp
         ${MC}/platform/linux/app/ThemeStore.cpp
+        ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
         ${MC}/platform/linux/app/UiLocalization.cpp
         ${MC}/platform/linux/app/CompactStatusHeader.cpp
         ${MESHCORE_UI_DICTIONARIES}

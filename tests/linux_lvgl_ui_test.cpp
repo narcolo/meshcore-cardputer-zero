@@ -6,9 +6,12 @@
 #include "../platform/linux/app/DirectMessageHistoryStore.h"
 #include "../platform/linux/app/RepeaterLoginStore.h"
 #include "../platform/linux/app/ThemeStore.h"
+#include "../platform/linux/app/KnownFloodScopeStore.h"
 
 #include <lvgl.h>
 #include <linux/input-event-codes.h>
+#include <AES.h>
+#include <SHA256.h>
 
 #include <cassert>
 #include <algorithm>
@@ -89,11 +92,137 @@ static std::vector<uint8_t> directQueueFrame(const std::vector<uint8_t>& key, ui
   return frame;
 }
 static std::vector<uint8_t> channelQueueFrame(uint8_t channel_index, uint32_t timestamp,
-                                             const std::string& text) {
-  std::vector<uint8_t> frame{17, 0, 0, 0, channel_index, 0, 0};
+                                             const std::string& text, uint8_t path_len = 0xff) {
+  std::vector<uint8_t> frame{17, 0, 0, 0, channel_index, path_len, 0};
   for (int i = 0; i < 4; ++i) frame.push_back(static_cast<uint8_t>(timestamp >> (8 * i)));
   frame.insert(frame.end(), text.begin(), text.end());
   return frame;
+}
+
+static std::vector<uint8_t> makeRxChannelPacket(const std::vector<uint8_t>& channel_secret,
+    uint32_t timestamp, const std::string& text, uint8_t route,
+    const std::vector<uint8_t>& scope_key = {}, uint8_t attempt = 0) {
+  assert(channel_secret.size() == 16);
+  std::vector<uint8_t> plain(5 + text.size(), 0);
+  for (int i = 0; i < 4; ++i) plain[i] = static_cast<uint8_t>(timestamp >> (8 * i));
+  plain[4] = attempt & 0x03;
+  std::copy(text.begin(), text.end(), plain.begin() + 5);
+  plain.resize(((plain.size() + 15) / 16) * 16, 0);
+  std::vector<uint8_t> cipher(plain.size());
+  AES128 aes;
+  assert(aes.setKey(channel_secret.data(), channel_secret.size()));
+  for (size_t i = 0; i < cipher.size(); i += 16)
+    aes.encryptBlock(cipher.data() + i, plain.data() + i);
+  SHA256 hmac;
+  std::array<uint8_t, 2> mac{};
+  hmac.resetHMAC(channel_secret.data(), channel_secret.size());
+  hmac.update(cipher.data(), cipher.size());
+  hmac.finalizeHMAC(channel_secret.data(), channel_secret.size(), mac.data(), mac.size());
+  SHA256 hash;
+  std::array<uint8_t, SHA256::HASH_SIZE> digest{};
+  hash.update(channel_secret.data(), channel_secret.size());
+  hash.finalize(digest.data(), digest.size());
+  std::vector<uint8_t> payload{digest[0], mac[0], mac[1]};
+  payload.insert(payload.end(), cipher.begin(), cipher.end());
+  std::vector<uint8_t> raw{static_cast<uint8_t>((5 << 2) | route)};
+  if (route == 0 || route == 3) {
+    assert(scope_key.size() == 16);
+    SHA256 transport_hmac;
+    std::array<uint8_t, 2> transport_digest{};
+    const uint8_t payload_type = 5;
+    transport_hmac.resetHMAC(scope_key.data(), scope_key.size());
+    transport_hmac.update(&payload_type, 1);
+    transport_hmac.update(payload.data(), payload.size());
+    transport_hmac.finalizeHMAC(scope_key.data(), scope_key.size(),
+                                transport_digest.data(), transport_digest.size());
+    uint16_t code = static_cast<uint16_t>(transport_digest[0]) |
+        (static_cast<uint16_t>(transport_digest[1]) << 8);
+    if (code == 0) ++code;
+    else if (code == 0xffff) --code;
+    raw.push_back(static_cast<uint8_t>(code));
+    raw.push_back(static_cast<uint8_t>(code >> 8));
+    raw.insert(raw.end(), {0, 0});
+  }
+  raw.push_back(0);
+  raw.insert(raw.end(), payload.begin(), payload.end());
+  std::vector<uint8_t> rx{0x88, 0, 0};
+  rx.insert(rx.end(), raw.begin(), raw.end());
+  return rx;
+}
+
+static void testChannelMessageScopeResolution() {
+  // This uses the meshcore_py test_message_scope.py channel ciphertext and
+  // #test key, with the channel hash made consistent with SHA256(01*16)[0].
+  // Keep the full RX log bytes identical across both matchers.
+  const std::vector<uint8_t> reference_channel_secret(16, 0x01);
+  const std::vector<uint8_t> reference_scope_key{
+      0x9c, 0xd8, 0xfc, 0xf2, 0x2a, 0x47, 0x33, 0x3b,
+      0x59, 0x1d, 0x96, 0xa2, 0xb8, 0x48, 0xb7, 0x3f};
+  const auto reference_rx = makeRxChannelPacket(reference_channel_secret, 0, "hello", 0,
+                                                 reference_scope_key);
+  const std::vector<uint8_t> expected_reference_rx{
+      0x88, 0x00, 0x00, 0x14, 0x51, 0x83, 0x00, 0x00, 0x00,
+      0xcc, 0x6f, 0xcd, 0x84, 0xdd, 0x6e, 0xfa, 0x09, 0x53,
+      0x2b, 0x4c, 0x78, 0x6d, 0xf5, 0x37, 0x73, 0xa9, 0x85, 0x10};
+  assert(reference_rx == expected_reference_rx);
+  auto reference_result = resolveIncomingChannelScope(
+      {{0, "ch", reference_channel_secret}}, {reference_rx}, 0, 0, "hello",
+      {{"#test", reference_scope_key}});
+  assert(reference_result.state == ChannelScopeState::Confirmed &&
+         reference_result.scope == "#test");
+  const std::string utf8_text = "Zażółć 🚶";
+  constexpr uint32_t utf8_timestamp = 1800000001;
+  const auto utf8_rx = makeRxChannelPacket(reference_channel_secret, utf8_timestamp,
+      utf8_text, 0, reference_scope_key);
+  reference_result = resolveIncomingChannelScope(
+      {{0, "ch", reference_channel_secret}}, {utf8_rx}, 0, utf8_timestamp,
+      utf8_text, {{"#test", reference_scope_key}});
+  assert(reference_result.state == ChannelScopeState::Confirmed &&
+         reference_result.scope == "#test");
+
+  const std::vector<uint8_t> channel_secret(16, 0x31);
+  const std::vector<uint8_t> default_key(16, 0x52), received_key(16, 0x73), unknown_key(16, 0x94);
+  const std::vector<Channel> channels{{4, "Private", channel_secret}};
+  const std::string text = "Fictional sender: sample text";
+  constexpr uint32_t timestamp = 1800000001;
+  const std::vector<KnownFloodScope> known{{"current-default", default_key}, {"received-scope", received_key}};
+  const auto scoped = makeRxChannelPacket(channel_secret, timestamp, text, 0, received_key);
+  auto result = resolveIncomingChannelScope(channels, {scoped}, 4, timestamp, text, known);
+  assert(result.state == ChannelScopeState::Confirmed && result.scope == "received-scope");
+  assert(result.matching_rx_frames == std::vector<size_t>{0});
+  const auto unscoped = makeRxChannelPacket(channel_secret, timestamp, text, 1);
+  result = resolveIncomingChannelScope(channels, {unscoped}, 4, timestamp, text, known);
+  assert(result.state == ChannelScopeState::Unscoped && result.scope.empty());
+  const auto unknown = makeRxChannelPacket(channel_secret, timestamp, text, 0, unknown_key);
+  result = resolveIncomingChannelScope(channels, {unknown}, 4, timestamp, text, known);
+  assert(result.state == ChannelScopeState::Unknown && result.scope.empty());
+  result = resolveIncomingChannelScope(channels, {scoped}, 4, timestamp, text,
+      {{"one", received_key}, {"two", received_key}});
+  assert(result.state == ChannelScopeState::Ambiguous && result.scope.empty());
+  const auto other_scope = makeRxChannelPacket(channel_secret, timestamp, text, 0, default_key);
+  result = resolveIncomingChannelScope(channels, {scoped, other_scope}, 4, timestamp, text, known);
+  // Like meshcore_py.findLogChannelMsg(), the newest matching RX record is
+  // associated with the queued message when the same payload was observed
+  // through multiple scoped routes.
+  assert(result.state == ChannelScopeState::Confirmed &&
+         result.scope == "current-default" && result.matching_rx_frames.size() == 2);
+  result = resolveIncomingChannelScope(channels, {other_scope, scoped}, 4, timestamp, text, known);
+  assert(result.state == ChannelScopeState::Confirmed &&
+         result.scope == "received-scope" && result.matching_rx_frames.size() == 2);
+  // Distinct encrypted payloads can carry the same channel, sender timestamp
+  // and text (for example, different attempt bits). The Python 32-bit message
+  // hash aliases them and reverse lookup can pick the wrong scope; the GUI
+  // must leave this association blank.
+  const auto distinct_packet = makeRxChannelPacket(channel_secret, timestamp, text, 0,
+                                                    default_key, 1);
+  result = resolveIncomingChannelScope(channels, {scoped, distinct_packet},
+                                       4, timestamp, text, known);
+  assert(result.state == ChannelScopeState::Ambiguous && result.scope.empty() &&
+         result.matching_rx_frames.size() == 2);
+  result = resolveIncomingChannelScope(channels, {}, 4, timestamp, text, known);
+  assert(result.state == ChannelScopeState::MissingRx && result.scope.empty());
+  result = resolveIncomingChannelScope(channels, {scoped}, 4, timestamp + 1, text, known);
+  assert(result.state == ChannelScopeState::MissingRx);
 }
 
 static void attachRadioSetupResponder(FakeTransport& io, RadioSetupSettings& live,
@@ -207,7 +336,35 @@ static void openRadioScopeDiscovery(CompanionUi& ui) {
   ui.key(UiKey::Enter); // Node name.
   ui.key(UiKey::Enter); // Radio profile.
   ui.key(UiKey::Enter); // Path hash.
+  ui.key(UiKey::Down);  // Discover scopes, after the current default row.
   ui.key(UiKey::Enter); // Start discovery.
+}
+
+static void testKnownFloodScopeStore(const std::string& out) {
+  const std::string root = out + "/known-flood-scope-store";
+  std::filesystem::remove_all(root);
+  const std::string path = root + "/settings/known-flood-scopes";
+  KnownFloodScopeStore store(path);
+  std::string error;
+  assert(store.load(error).empty() && error.empty());
+  const std::vector<KnownFloodScope> source{
+      {"#pl", std::vector<uint8_t>(16, 0x11)},
+      {"#pl-podlasie", std::vector<uint8_t>(16, 0x22)},
+      {"#pl", std::vector<uint8_t>(16, 0x11)}};
+  assert(store.save(source, error) && error.empty());
+  struct stat dir_info{}, file_info{};
+  assert(::stat((root + "/settings").c_str(), &dir_info) == 0);
+  assert(::stat(path.c_str(), &file_info) == 0);
+  assert((dir_info.st_mode & 0777) == 0700 && (file_info.st_mode & 0777) == 0600);
+  const auto restored = store.load(error);
+  assert(error.empty() && restored.size() == 2);
+  assert(restored[0].name == "#pl" && restored[0].key == std::vector<uint8_t>(16, 0x11));
+  assert(restored[1].name == "#pl-podlasie" && restored[1].key == std::vector<uint8_t>(16, 0x22));
+  {
+    std::ofstream corrupt(path, std::ios::trunc);
+    corrupt << "MCZFS1\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\t23706c\n";
+  }
+  assert(store.load(error).empty() && !error.empty());
 }
 
 static Contact sampleRepeaterContact(const std::vector<uint8_t>& key) {
@@ -255,8 +412,10 @@ static std::vector<uint8_t> anonymousRegionsFrame(uint32_t tag, uint32_t respond
 }
 
 int main(int argc, char** argv) {
+  testChannelMessageScopeResolution();
   const std::string out = argc > 1 ? argv[1] : "/tmp/meshcore-lvgl-screenshots";
   std::filesystem::create_directories(out);
+  testKnownFloodScopeStore(out);
   assert(createSimulatorDisplay());
 
   // Share-position labels distinguish the built-in Public channel from
@@ -351,9 +510,8 @@ int main(int argc, char** argv) {
     assert(about_ui.serviceSelectionForTest() == 7);
   }
 
-  // Setup keeps radio configuration first and groups its entry points under a
-  // dedicated menu. Manual parameter choices are discrete lists, and Network
-  // edits only hash/scope until the user applies them.
+  // Radio profile, path hash and Flood scopes are separate menu entries,
+  // while the guided wizard remains available at the top.
   {
     const std::string state = out + "/radio-setup-navigation";
     std::filesystem::remove_all(state);
@@ -396,11 +554,22 @@ int main(int argc, char** argv) {
       return !command.empty() && command[0] == 11;
     }));
 
-    ui.key(UiKey::Down); // Network (path, scope).
+    ui.key(UiKey::Down); // Path hash length.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupPathHash);
-    assert(ui.pageTitleForTest() == "Network · Path hash");
-    assert(saveSimulatorScreenshot(out + "/setup-radio-network-en-320x170.ppm"));
+    assert(ui.pageTitleForTest() == "Path hash length");
+    assert(saveSimulatorScreenshot(out + "/setup-radio-path-hash-en-320x170.ppm"));
+    ui.key(UiKey::Down); ui.key(UiKey::Enter); // Change only path hash to 3 bytes.
+    assert(ui.screen() == UiScreen::RadioSetupResult && live.path_hash_mode == 2);
+    assert(live.frequency_khz == 915000 && live.spreading_factor == 7 &&
+           live.coding_rate == 5 && live.flood_scope_name == "#Old");
+    ui.key(UiKey::Enter);
+    ui.key(UiKey::Down); // Flood scopes.
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::RadioSetupScope);
+    assert(ui.pageTitleForTest() == "Region Scope");
+    assert(ui.knownFloodScopesForTest().size() == 1);
+    assert(saveSimulatorScreenshot(out + "/setup-radio-flood-scopes-en-320x170.ppm"));
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::RadioSetupMenu);
     ui.key(UiKey::Back);
@@ -423,11 +592,272 @@ int main(int argc, char** argv) {
     assert(polish.screen() == UiScreen::RadioSetupMenu);
     assert(polish.pageTitleForTest() == "Ustawienia radia");
     assert(saveSimulatorScreenshot(out + "/setup-radio-menu-pl-320x170.ppm"));
-    polish.key(UiKey::Down);
+    polish.key(UiKey::Down); polish.key(UiKey::Down);
+    polish.key(UiKey::Enter);
+    assert(polish.pageTitleForTest() == "Długość skrótu trasy");
+    assert(saveSimulatorScreenshot(out + "/setup-radio-path-hash-pl-320x170.ppm"));
+    polish.key(UiKey::Back); polish.key(UiKey::Down);
+    polish.key(UiKey::Enter);
+    assert(polish.screen() == UiScreen::RadioSetupScope);
+    assert(polish.pageTitleForTest() == "Zakres regionu");
+    assert(saveSimulatorScreenshot(out + "/setup-radio-flood-scopes-pl-320x170.ppm"));
+    polish.key(UiKey::Back); polish.key(UiKey::Up); polish.key(UiKey::Up);
     polish.key(UiKey::Enter);
     assert(polish.screen() == UiScreen::RadioProfileEditor);
     assert(polish.pageTitleForTest() == "Edytuj profil radia");
     assert(saveSimulatorScreenshot(out + "/setup-radio-manual-pl-320x170.ppm"));
+  }
+
+  // The Radio setup menu shows the current Companion default, clears it only
+  // after readback confirms Enter, and refreshes the value after reconnect.
+  {
+    const std::string state = out + "/radio-scope-menu-default-value";
+    std::filesystem::remove_all(state); std::filesystem::create_directories(state);
+    FakeTransport io;
+    RadioSetupSettings live = sampleRadioSettings();
+    attachRadioSetupResponder(io, live);
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a));
+    openRadioMenu(ui);
+    assert(ui.activeFloodScopeNameForTest() == "#Old");
+    assert(saveSimulatorScreenshot(out + "/region-scope-menu-default-en-320x170.ppm"));
+
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down);
+    ui.key(UiKey::Enter); // Open Region Scope, focused on current default.
+    ui.key(UiKey::Enter); // Clear; Companion readback confirms it.
+    assert(ui.activeFloodScopeNameForTest().empty() && live.flood_scope_name.empty());
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::RadioSetupMenu);
+    assert(ui.activeFloodScopeNameForTest().empty());
+    assert(saveSimulatorScreenshot(out + "/region-scope-menu-no-region-en-320x170.ppm"));
+
+    // Simulate Companion's setting changing while the GUI is disconnected.
+    live.flood_scope_name = "#New";
+    SHA256 hash;
+    std::array<uint8_t, SHA256::HASH_SIZE> digest{};
+    hash.update(live.flood_scope_name.data(), live.flood_scope_name.size());
+    hash.finalize(digest.data(), digest.size());
+    live.flood_scope_key.assign(digest.begin(), digest.begin() + 16);
+    ui.updateStatusHeader(false);
+    ui.updateStatusHeader(true);
+    assert(ui.activeFloodScopeNameForTest() == "#New");
+  }
+  {
+    const std::string state = out + "/radio-scope-menu-default-polish";
+    std::filesystem::remove_all(state); std::filesystem::create_directories(state);
+    std::string error;
+    assert(LanguageStore(state + "/language").save(kPolishLanguage, error));
+    FakeTransport io;
+    RadioSetupSettings live{};
+    attachRadioSetupResponder(io, live);
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a));
+    openRadioMenu(ui);
+    assert(ui.activeFloodScopeNameForTest().empty());
+    assert(saveSimulatorScreenshot(out + "/region-scope-menu-no-region-pl-320x170.ppm"));
+  }
+  {
+    const std::string state = out + "/radio-scope-menu-default-polish";
+    std::filesystem::remove_all(state); std::filesystem::create_directories(state);
+    std::string error;
+    assert(LanguageStore(state + "/language").save(kPolishLanguage, error));
+    FakeTransport io;
+    RadioSetupSettings live = sampleRadioSettings();
+    attachRadioSetupResponder(io, live);
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a));
+    openRadioMenu(ui);
+    assert(ui.activeFloodScopeNameForTest() == "#Old");
+    assert(saveSimulatorScreenshot(out + "/region-scope-menu-default-pl-320x170.ppm"));
+  }
+
+  // Region scopes is one persistent screen: defaults are explicit and
+  // removable with R plus confirmation, and Discover/Add remain pinned.
+  {
+    const std::string state = out + "/radio-scope-manager-state";
+    std::filesystem::remove_all(state); std::filesystem::create_directories(state);
+    const std::string store_path = state + "/config/known-flood-scopes";
+    RadioSetupSettings live = sampleRadioSettings();
+    std::string error;
+    {
+      FakeTransport io; attachRadioSetupResponder(io, live);
+      CompanionTools client(io);
+      CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a), store_path);
+      openRadioMenu(ui); for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupScope && ui.knownFloodScopesForTest().size() == 1);
+      assert(saveSimulatorScreenshot(out + "/region-scopes-populated-en-320x170.ppm"));
+      auto go = [&](size_t target) {
+        const size_t total = ui.knownFloodScopesForTest().size() + 2;
+        const size_t n = (target + total - ui.radioScopeSelectionForTest()) % total;
+        for (size_t i = 0; i < n; ++i)
+          assert(EvdevKeyboard::keyEvent(KEY_X, 1, false, false, ui));
+      };
+      auto add = [&](const std::string& value) {
+        go(ui.knownFloodScopesForTest().size() + 1);
+        assert(ui.radioScopeSelectionForTest() == ui.knownFloodScopesForTest().size() + 1);
+        ui.key(UiKey::Enter);
+        assert(ui.screen() == UiScreen::RadioSetupManualScope);
+        for (size_t i = 0; i < ui.radioScopeEntryForTest().size(); ++i) ui.key(UiKey::Backspace);
+        for (unsigned char ch : value) ui.text(ch);
+        ui.key(UiKey::Enter); assert(ui.screen() == UiScreen::RadioSetupScope);
+      };
+      add("Second");
+      assert(ui.activeFloodScopeNameForTest() == "#Old" && live.flood_scope_name == "#Old");
+      add("Second"); // duplicate manual input does not add a second registry row
+      assert(ui.knownFloodScopesForTest().size() == 2);
+      ui.key(UiKey::Enter); // set focused #Second as default
+      assert(live.flood_scope_name == "#Second");
+      ui.key(UiKey::Enter); // Enter again clears default without removing the row
+      assert(live.flood_scope_name.empty() && ui.knownFloodScopesForTest().size() == 2);
+      ui.key(UiKey::Enter); // set it again for removal tests
+      assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // focus inactive #Old
+      assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui));
+      assert(ui.screen() == UiScreen::RadioScopeRemoveConfirm);
+      assert(saveSimulatorScreenshot(out + "/region-scopes-remove-confirm-en-320x170.ppm"));
+      ui.key(UiKey::Back); // cancel removal
+      assert(ui.screen() == UiScreen::RadioSetupScope && ui.knownFloodScopesForTest().size() == 2);
+      assert(EvdevKeyboard::keyEvent(KEY_X, 1, false, false, ui)); // Focus active #Second.
+      assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui));
+      assert(ui.screen() == UiScreen::RadioScopeRemoveConfirm);
+      assert(saveSimulatorScreenshot(out + "/region-scopes-remove-active-confirm-en-320x170.ppm"));
+      ui.key(UiKey::Back); // Cancel active removal too.
+      assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // Back to inactive #Old.
+      assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui));
+      ui.key(UiKey::Enter); // confirm inactive removal
+      assert(ui.knownFloodScopesForTest().size() == 1 && live.flood_scope_name == "#Second");
+      add("Third");
+      assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // focus and remove active #Second
+      assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui)); ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupScope);
+      assert(ui.knownFloodScopesForTest().size() == 1 && ui.knownFloodScopesForTest()[0].name == "#Third");
+      assert(ui.activeFloodScopeNameForTest().empty() && live.flood_scope_name.empty());
+      assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui));
+      ui.key(UiKey::Enter); // remove last saved region, no auto-default
+      assert(ui.knownFloodScopesForTest().empty() && live.flood_scope_name.empty());
+      assert(saveSimulatorScreenshot(out + "/region-scopes-empty-en-320x170.ppm"));
+
+      // Discovery returns to the same screen and stores all valid names while
+      // leaving the outgoing default empty.
+      ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupScope);
+      const auto discover = io.outgoing.back();
+      io.incoming.push_back(repeaterDiscoveryFrame(discover, std::vector<uint8_t>(32, 0x7e)));
+      for (int i = 0; i < 3 && ui.radioScopeRequestsSentForTest() == 0; ++i) ui.pollCompanion(0);
+      assert(ui.radioScopeRequestsSentForTest() == 1);
+      io.incoming.push_back(anonymousRegionsFrame(ui.radioScopePendingTagForTest(), 2222, "Found One,Found Two"));
+      ui.pollCompanion(0); ui.expireRepeaterDiscoveryForTest();
+      assert(ui.screen() == UiScreen::RadioSetupScope && ui.knownFloodScopesForTest().size() == 2);
+      assert(ui.activeFloodScopeNameForTest().empty() && live.flood_scope_name.empty());
+      const auto saved = KnownFloodScopeStore(store_path).load(error);
+      assert(error.empty() && saved.size() == 2);
+    }
+    // Restart preserves a populated registry with No region selected.
+    {
+      live.flood_scope_name.clear(); live.flood_scope_key.clear();
+      FakeTransport io; attachRadioSetupResponder(io, live); CompanionTools client(io);
+      CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a), store_path);
+      openRadioMenu(ui); for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); ui.key(UiKey::Enter);
+      assert(ui.knownFloodScopesForTest().size() == 2 && ui.activeFloodScopeNameForTest().empty());
+      assert(saveSimulatorScreenshot(out + "/region-scopes-no-default-restart-en-320x170.ppm"));
+    }
+    // Exercise the same empty, populated and removal-confirmation layouts in Polish.
+    const std::string pl = out + "/radio-scope-manager-polish";
+    std::filesystem::remove_all(pl); std::filesystem::create_directories(pl);
+    assert(LanguageStore(pl + "/language").save(kPolishLanguage, error));
+    const std::string pl_store = pl + "/config/known-flood-scopes";
+    assert(KnownFloodScopeStore(pl_store).save({}, error));
+    RadioSetupSettings pl_live{};
+    FakeTransport pl_io; attachRadioSetupResponder(pl_io, pl_live); CompanionTools pl_client(pl_io);
+    CompanionUi pl_ui(pl_client, {{0, "Public"}}, pl, std::vector<uint8_t>(32, 0x7a), pl_store);
+    openRadioMenu(pl_ui); for (int i = 0; i < 3; ++i) pl_ui.key(UiKey::Down); pl_ui.key(UiKey::Enter);
+    assert(saveSimulatorScreenshot(out + "/region-scopes-empty-pl-320x170.ppm"));
+    pl_ui.key(UiKey::Enter);
+    const auto pl_discover = pl_io.outgoing.back();
+    pl_io.incoming.push_back(repeaterDiscoveryFrame(pl_discover, std::vector<uint8_t>(32, 0x71)));
+    for (int i = 0; i < 3 && pl_ui.radioScopeRequestsSentForTest() == 0; ++i) pl_ui.pollCompanion(0);
+    pl_io.incoming.push_back(anonymousRegionsFrame(pl_ui.radioScopePendingTagForTest(), 2223, "Jeden,Dwa"));
+    pl_ui.pollCompanion(0); pl_ui.expireRepeaterDiscoveryForTest();
+    assert(pl_ui.knownFloodScopesForTest().size() == 2 && pl_ui.activeFloodScopeNameForTest().empty());
+    assert(saveSimulatorScreenshot(out + "/region-scopes-populated-pl-320x170.ppm"));
+    pl_ui.key(UiKey::Up); pl_ui.key(UiKey::Up); // Focus first region row.
+    assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, pl_ui));
+    assert(pl_ui.screen() == UiScreen::RadioScopeRemoveConfirm);
+    assert(saveSimulatorScreenshot(out + "/region-scopes-remove-confirm-pl-320x170.ppm"));
+  }
+
+  // Wizard changes stay pending. Cancel preserves the live default; Apply writes
+  // the explicitly selected default and retains the saved registry.
+  {
+    const std::string state = out + "/radio-wizard-scopes-review";
+    std::filesystem::remove_all(state); std::filesystem::create_directories(state);
+    const std::string store_path = state + "/config/known-flood-scopes";
+    std::string error;
+    KnownFloodScopeStore store(store_path);
+    assert(store.save({{"#Old", std::vector<uint8_t>(16, 0x33)},
+                       {"#One", std::vector<uint8_t>(16, 0x44)}}, error));
+    RadioSetupSettings live = sampleRadioSettings();
+    {
+      FakeTransport io; attachRadioSetupResponder(io, live); CompanionTools client(io);
+      CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7b), store_path);
+      openRadioWizard(ui); ui.key(UiKey::Enter); ui.key(UiKey::Enter); ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupScope);
+      ui.key(UiKey::Enter); // pending No region
+      assert(ui.radioSetupPendingForTest().flood_scope_name.empty() && live.flood_scope_name == "#Old");
+      ui.key(UiKey::Down); ui.key(UiKey::Enter); // pending #One
+      assert(ui.radioSetupPendingForTest().flood_scope_name == "#One");
+      assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // Focus live default #Old.
+      assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui)); ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupScope && ui.knownFloodScopesForTest().size() == 2);
+      assert(ui.radioSetupPendingForTest().flood_scope_name == "#One" && live.flood_scope_name == "#Old");
+      for (int i = 0; i < 4; ++i) ui.key(UiKey::Down); // Review action.
+      ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupReview);
+      for (int i = 0; i < 5; ++i) ui.key(UiKey::Down); // Cancel
+      ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::Service && live.flood_scope_name == "#Old" && live.path_hash_mode == 1);
+      assert(std::none_of(io.outgoing.begin(), io.outgoing.end(),
+          [](const auto& command) { return !command.empty() && command[0] == 63; }));
+      const auto saved = store.load(error); assert(error.empty() && saved.size() == 2);
+    }
+    {
+      FakeTransport io; attachRadioSetupResponder(io, live); CompanionTools client(io);
+      CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7b), store_path);
+      openRadioWizard(ui); ui.key(UiKey::Enter); ui.key(UiKey::Enter); ui.key(UiKey::Enter);
+      ui.key(UiKey::Down); ui.key(UiKey::Enter); // pending #One
+      ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter); // Review
+      assert(ui.screen() == UiScreen::RadioSetupReview && ui.radioSetupPendingForTest().flood_scope_name == "#One");
+      for (int i = 0; i < 4; ++i) ui.key(UiKey::Down); // Apply
+      ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::RadioSetupResult && live.flood_scope_name == "#One");
+    }
+  }
+
+  // A rejected default command leaves the saved list intact and marks the
+  // actual read-back default rather than the requested-but-rejected choice.
+  {
+    const std::string state = out + "/radio-scope-rejected-default-state";
+    std::filesystem::remove_all(state);
+    std::filesystem::create_directories(state);
+    FakeTransport io;
+    RadioSetupSettings live = sampleRadioSettings();
+    attachRadioSetupResponder(io, live, 63);
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7c),
+                   state + "/config/known-flood-scopes");
+    openRadioMenu(ui);
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down);
+    ui.key(UiKey::Enter);
+    for (int i = 0; i < 2; ++i) ui.key(UiKey::Down); // Add manually.
+    ui.key(UiKey::Enter);
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Backspace);
+    for (unsigned char ch : std::string("Other")) ui.text(ch);
+    ui.key(UiKey::Enter);
+    assert(ui.knownFloodScopesForTest().size() == 2);
+    ui.key(UiKey::Enter); // Setting a region is the row action; Companion rejects it.
+    assert(ui.knownFloodScopesForTest().size() == 2);
+    assert(ui.activeFloodScopeNameForTest() == "#Old" && live.flood_scope_name == "#Old");
+    assert(!ui.scopeSettingsErrorForTest().empty());
+    assert(saveSimulatorScreenshot(out + "/setup-radio-scope-rejected-default-320x170.ppm"));
   }
 
   // The pending first-install marker opens the wizard. A rename-only apply
@@ -462,9 +892,10 @@ int main(int argc, char** argv) {
     assert(saveSimulatorScreenshot(out + "/radio-setup-path-hash-en-320x170.ppm"));
     ui.key(UiKey::Enter); // Keep current hash; choose flood scope.
     assert(ui.screen() == UiScreen::RadioSetupScope);
-    assert(ui.pageTitleForTest() == "4/4 · Flood scope");
+    assert(ui.pageTitleForTest() == "4/4 · Region Scope");
     assert(saveSimulatorScreenshot(out + "/radio-setup-scope-en-320x170.ppm"));
-    ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter);
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review after the saved region row.
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.pageTitleForTest() == "Review and apply");
     assert(ui.radioSetupPendingForTest().node_name == "NewNode");
@@ -500,27 +931,45 @@ int main(int argc, char** argv) {
     ui.key(UiKey::Enter); // Radio profile.
     ui.key(UiKey::Enter); // Path hash.
     assert(ui.screen() == UiScreen::RadioSetupScope);
-    ui.key(UiKey::Down); ui.key(UiKey::Enter);
-    assert(ui.screen() == UiScreen::RadioSetupManualScope && ui.radioScopeEntryForTest() == "Old");
+    ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::RadioSetupManualScope);
     assert(saveSimulatorScreenshot(out + "/radio-setup-manual-en-320x170.ppm"));
     for (int i = 0; i < 3; ++i) ui.key(UiKey::Backspace);
     const uint64_t scope_entry_generation = ui.renderGeneration();
-    for (char c : std::string("LocalMesh")) ui.text(static_cast<uint8_t>(c));
+    EvdevKeyboard builtin;
+    auto scope_key = [&](int code) {
+      assert(builtin.dispatchKeyEvent(code, 1, false, true, ui, false, nullptr, true));
+      assert(builtin.dispatchKeyEvent(code, 0, false, true, ui, false, nullptr, true));
+    };
+    scope_key(KEY_P); scope_key(KEY_L);
+    builtin.dispatchKeyEvent(KEY_CD, 1, false, true, ui, false, nullptr, true);
+    scope_key(71); // Physical blue Sym chord inserts '-'.
+    builtin.dispatchKeyEvent(KEY_CD, 0, false, true, ui, false, nullptr, true);
+    scope_key(KEY_B); scope_key(KEY_I); scope_key(KEY_A);
     assert(ui.renderGeneration() == scope_entry_generation);
     assert(ui.radioTextEntryVerticalScrollForTest() == 0);
     assert(ui.radioTextEntryLabelFitsForTest());
     assert(saveSimulatorScreenshot(out + "/radio-setup-manual-typed-320x170.ppm"));
     ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::RadioSetupScope);
+    assert(ui.knownFloodScopesForTest().size() == 2);
+    const auto known_scopes = ui.knownFloodScopesForTest();
+    assert(std::any_of(known_scopes.begin(), known_scopes.end(),
+        [](const KnownFloodScope& scope) { return scope.name == "#pl-bia"; }));
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Old");
+    // Adding a manual scope preserves the already selected outgoing default.
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Old");
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action after two regions.
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
-    assert(ui.radioSetupPendingForTest().flood_scope_name == "#LocalMesh");
     assert(ui.radioSetupPendingForTest().flood_scope_key.size() == 16);
     for (int i = 0; i < 4; ++i) ui.key(UiKey::Down);
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupResult);
     assert(ui.radioSetupResultForTest() == "radio.applied");
-    assert(live.flood_scope_name == "#LocalMesh" && live.flood_scope_key.size() == 16);
-    assert(std::count_if(io.outgoing.begin(), io.outgoing.end(),
-        [](const auto& command) { return !command.empty() && command[0] == 63; }) == 1);
+    assert(live.flood_scope_name == "#Old" && live.flood_scope_key.size() == 16);
+    assert(std::none_of(io.outgoing.begin(), io.outgoing.end(),
+        [](const auto& command) { return !command.empty() && command[0] == 63; }));
     assert(std::none_of(io.outgoing.begin(), io.outgoing.end(),
         [](const auto& command) { return !command.empty() &&
             (command[0] == 8 || command[0] == 11 || command[0] == 61); }));
@@ -536,7 +985,8 @@ int main(int argc, char** argv) {
     CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0xacu));
     openRadioWizard(ui);
     ui.key(UiKey::Enter); ui.key(UiKey::Enter); ui.key(UiKey::Enter);
-    ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter); // No scope -> Review.
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action after one saved region.
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
     for (int i = 0; i < 5; ++i) ui.key(UiKey::Down); // Cancel row.
     ui.key(UiKey::Enter);
@@ -581,7 +1031,7 @@ int main(int argc, char** argv) {
     assert(saveSimulatorScreenshot(out + "/radio-setup-unconfigured-review-en-320x170.ppm"));
     ui.key(UiKey::Back); // Review returns to step four for editing.
     assert(ui.screen() == UiScreen::RadioSetupScope &&
-           ui.pageTitleForTest() == "4/4 · Flood scope");
+           ui.pageTitleForTest() == "4/4 · Region Scope");
     ui.key(UiKey::Back); ui.key(UiKey::Back); ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::RadioSetupName &&
            ui.pageTitleForTest() == "1/4 · Node name");
@@ -671,7 +1121,8 @@ int main(int argc, char** argv) {
            ui.radioSetupPendingForTest().spreading_factor == 9 &&
            ui.radioSetupPendingForTest().coding_rate == 5);
     ui.key(UiKey::Enter); // Keep path hash.
-    ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter);
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down);
+    ui.key(UiKey::Enter); // Review after the single known scope.
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.radioSetupPendingForTest().spreading_factor == 9 &&
            ui.radioSetupPendingForTest().flood_scope_name == "#Old");
@@ -804,8 +1255,9 @@ int main(int argc, char** argv) {
     ui.key(UiKey::Enter); // Path hash.
     assert(ui.screen() == UiScreen::RadioSetupScope);
     const size_t before_scan = io.outgoing.size();
+    ui.key(UiKey::Down); // Discover scopes, after #Old.
     ui.key(UiKey::Enter);
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
+    assert(ui.screen() == UiScreen::RadioSetupScope);
     const auto discovery = io.outgoing.back();
     assert(discovery[0] == 55 && discovery[1] == 0x80 &&
         std::count_if(io.outgoing.begin() + before_scan, io.outgoing.end(),
@@ -819,24 +1271,29 @@ int main(int argc, char** argv) {
     assert(query->size() == 35 && std::equal(repeater_key.begin(), repeater_key.end(), query->begin() + 1));
     assert((*query)[33] == 0x01 && (*query)[34] == 0x00);
     assert(ui.radioScopeRequestsSentForTest() == 1 && ui.radioScopeValidRepliesForTest() == 0);
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
+    assert(ui.screen() == UiScreen::RadioSetupScope);
     assert(ui.radioScopeDiscoveryActiveForTest()); // Still collecting candidates.
     assert(saveSimulatorScreenshot(out + "/radio-setup-discovery-waiting-320x170.ppm"));
     ui.key(UiKey::Enter); // While Waiting, Enter must not abandon the in-flight query.
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
+    assert(ui.screen() == UiScreen::RadioSetupScope);
     assert(std::count_if(io.outgoing.begin(), io.outgoing.end(),
         [](const auto& command) { return !command.empty() && command[0] == 57; }) == 1);
     const uint32_t query_tag = ui.radioScopePendingTagForTest();
     io.incoming.push_back(anonymousRegionsFrame(query_tag, 1000, "Region One,Region Two"));
     ui.pollCompanion(0);
     assert(ui.radioScopeValidRepliesForTest() == 1);
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
+    assert(ui.screen() == UiScreen::RadioSetupScope);
     assert(ui.radioScopeChoicesForTest().size() == 2);
     assert(ui.radioScopeDiscoveryActiveForTest()); // Results appear before discovery ends.
     assert(ui.radioScopeChoicesForTest()[0].name == "#Region One");
     assert(ui.radioScopeChoicesForTest()[0].repeaters == std::vector<std::string>{"Test Repeater"});
     assert(saveSimulatorScreenshot(out + "/radio-setup-discovery-results-320x170.ppm"));
-    ui.key(UiKey::Down); ui.key(UiKey::Enter);
+    ui.expireRepeaterDiscoveryForTest();
+    assert(ui.screen() == UiScreen::RadioSetupScope);
+    assert(ui.knownFloodScopesForTest().size() == 3); // Existing + both discovered scopes.
+    ui.key(UiKey::Up); ui.key(UiKey::Up); ui.key(UiKey::Enter); // Pick Region Two.
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action.
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.radioSetupPendingForTest().flood_scope_name == "#Region Two");
     ui.key(UiKey::Back);
@@ -869,7 +1326,12 @@ int main(int argc, char** argv) {
     assert(ui.radioScopeValidRepliesForTest() == 1 && ui.radioScopeChoicesForTest().size() == 2);
     assert(ui.radioScopeChoicesForTest()[0].repeaters == std::vector<std::string>{"6a6a6a6a6a6a6a6a"});
     assert(ui.contactCountForTest() == 0);
-    ui.key(UiKey::Down); // Physical F/X / arrow navigation selects the next scope.
+    ui.expireRepeaterDiscoveryForTest();
+    assert(ui.screen() == UiScreen::RadioSetupScope);
+    assert(ui.knownFloodScopesForTest().size() == 3);
+    ui.key(UiKey::Up); ui.key(UiKey::Up); // Focus #Region Two.
+    ui.key(UiKey::Enter);
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.radioSetupPendingForTest().flood_scope_name == "#Region Two");
@@ -878,7 +1340,7 @@ int main(int argc, char** argv) {
 
   // Scope discovery dispatches on the first usable full key, keeps collecting
   // candidates during the ten-second window, falls through an invalid first
-  // reply, and presents the first usable list without waiting for scan expiry.
+  // reply, then merges the collected scopes into the shared manager.
   {
     const std::string state = out + "/radio-setup-discovery-fast-fallback";
     std::filesystem::remove_all(state); std::filesystem::create_directories(state);
@@ -913,26 +1375,30 @@ int main(int argc, char** argv) {
     ui.pollCompanion(0);
     assert(ui.radioScopeValidRepliesForTest() == 1);
     assert(ui.radioScopeChoicesForTest().size() == 5);
-    assert(ui.radioScopeDiscoveryActiveForTest()); // First usable list is immediate.
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
+    assert(ui.radioScopeDiscoveryActiveForTest()); // Continue collecting candidates.
+    assert(ui.screen() == UiScreen::RadioSetupScope);
     assert(saveSimulatorScreenshot(out + "/radio-setup-five-scopes-320x170.ppm"));
-
-    for (int i = 0; i < 4; ++i) ui.key(UiKey::Down);
-    assert(ui.radioScopeSelectionForTest() == 4);
-    assert(ui.radioScopePageOffsetForTest() == 1); // Fifth row is brought into view.
-    for (int i = 0; i < 4; ++i) ui.key(UiKey::Up);
+    ui.expireRepeaterDiscoveryForTest();
+    assert(ui.screen() == UiScreen::RadioSetupScope);
+    assert(ui.knownFloodScopesForTest().size() == 6); // Existing default plus all five.
+    for (int i = 0; i < 2; ++i) ui.key(UiKey::Up); // Add action -> fifth region.
+    assert(ui.radioScopeSelectionForTest() == 5);
+    assert(ui.radioScopePageOffsetForTest() >= 2); // Fifth discovered scope is visible.
+    for (int i = 0; i < 5; ++i) ui.key(UiKey::Up);
     assert(ui.radioScopeSelectionForTest() == 0);
     assert(ui.radioScopePageOffsetForTest() == 0); // Can scroll back to the top.
-    for (int i = 0; i < 4; ++i) ui.key(UiKey::Down);
-    assert(ui.radioScopeSelectionForTest() == 4 && ui.radioScopePageOffsetForTest() == 1);
+    for (int i = 0; i < 5; ++i) ui.key(UiKey::Down);
+    assert(ui.radioScopeSelectionForTest() == 5 && ui.radioScopePageOffsetForTest() >= 2);
+    ui.key(UiKey::Enter);
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action after selecting #Five.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.radioSetupPendingForTest().flood_scope_name == "#Five");
     assert(!ui.radioScopeDiscoveryActiveForTest());
   }
 
-  // No discovered repeaters have a distinct result; Enter then opens manual
-  // scope entry. If a new profile was explicitly applied, Esc restores it.
+  // An empty discovery reports no new regions and focuses Add manually. If a
+  // new profile was explicitly applied, Esc restores it.
   {
     const std::string state = out + "/radio-setup-discovery-timeout";
     std::filesystem::remove_all(state); std::filesystem::create_directories(state);
@@ -944,10 +1410,10 @@ int main(int argc, char** argv) {
     ui.key(UiKey::Enter); // Node name.
     ui.key(UiKey::Enter); // Radio profile.
     ui.key(UiKey::Enter); // Path hash.
-    ui.key(UiKey::Enter); // Start discovery, with no replies supplied.
+    ui.key(UiKey::Down); ui.key(UiKey::Enter); // Start discovery, with no replies supplied.
     ui.expireRepeaterDiscoveryForTest();
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
-    assert(ui.radioScopeOutcomeForTest() == "radio.no_repeaters");
+    assert(ui.screen() == UiScreen::RadioSetupScope);
+    assert(ui.radioScopeOutcomeForTest() == "radio.no_new_regions");
     assert(ui.radioScopeDiscoveredForTest() == 0 && ui.radioScopeResolvedForTest() == 0);
     assert(ui.radioScopeRequestsSentForTest() == 0 && ui.radioScopeValidRepliesForTest() == 0);
     assert(saveSimulatorScreenshot(out + "/radio-setup-discovery-timeout-320x170.ppm"));
@@ -962,12 +1428,13 @@ int main(int argc, char** argv) {
     CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0xaa));
     ui.setContacts({sampleRepeaterContact(std::vector<uint8_t>(32, 0x54))});
     openRadioWizard(ui); ui.key(UiKey::Enter); ui.key(UiKey::Enter); ui.key(UiKey::Enter);
+    ui.key(UiKey::Down);
     ui.key(UiKey::Enter);
     const auto discovery = io.outgoing.back();
     io.incoming.push_back(repeaterDiscoveryFrame(discovery, std::vector<uint8_t>(32, 0x55), true));
     for (int i = 0; i < 3 && ui.radioScopeDiscoveredForTest() == 0; ++i) ui.pollCompanion(0);
     ui.expireRepeaterDiscoveryForTest();
-    assert(ui.radioScopeOutcomeForTest() == "radio.repeater_key_unavailable");
+    assert(ui.radioScopeOutcomeForTest() == "radio.no_new_regions");
     assert(ui.radioScopeDiscoveredForTest() == 1 && ui.radioScopeResolvedForTest() == 0);
     assert(ui.radioScopeRequestsSentForTest() == 0);
   }
@@ -980,6 +1447,7 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> repeater_key(32, 0x57);
     ui.setContacts({sampleRepeaterContact(repeater_key)});
     openRadioWizard(ui); ui.key(UiKey::Enter); ui.key(UiKey::Enter); ui.key(UiKey::Enter);
+    ui.key(UiKey::Down);
     ui.key(UiKey::Enter);
     const auto discovery = io.outgoing.back();
     io.incoming.push_back(repeaterDiscoveryFrame(discovery, repeater_key));
@@ -988,8 +1456,8 @@ int main(int argc, char** argv) {
     assert(ui.radioScopeRequestsSentForTest() == 1 && ui.radioScopePendingTagForTest() == 0x10203040);
     ui.expireRadioScopeQueryForTest();
     assert(ui.radioScopeNoRepliesForTest() == 1);
-    assert(ui.radioScopeOutcomeForTest() == "radio.no_reply");
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults);
+    assert(ui.radioScopeOutcomeForTest() == "radio.no_new_regions");
+    assert(ui.screen() == UiScreen::RadioSetupScope);
   }
   {
     const std::string state = out + "/radio-setup-empty-scopes";
@@ -1007,7 +1475,7 @@ int main(int argc, char** argv) {
     io.incoming.push_back(anonymousRegionsFrame(ui.radioScopePendingTagForTest(), 1000, ""));
     ui.pollCompanion(0);
     assert(ui.radioScopeValidRepliesForTest() == 1 && ui.radioScopeNoScopeRepliesForTest() == 1);
-    assert(ui.radioScopeOutcomeForTest() == "radio.repeater_no_scopes");
+    assert(ui.radioScopeOutcomeForTest() == "radio.no_new_regions");
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupManualScope);
   }
@@ -1026,7 +1494,7 @@ int main(int argc, char** argv) {
     ui.expireRepeaterDiscoveryForTest();
     assert(ui.radioScopeQueryErrorsForTest() == 1);
     assert(ui.radioScopeRequestsSentForTest() == 0);
-    assert(ui.radioScopeOutcomeForTest() == "radio.query_error");
+    assert(ui.radioScopeOutcomeForTest() == "radio.no_new_regions");
   }
   {
     const std::string state = out + "/radio-setup-early-cancel";
@@ -1044,11 +1512,11 @@ int main(int argc, char** argv) {
     assert(ui.radioSetupPendingForTest().frequency_khz == 915000 &&
            ui.radioSetupPendingForTest().spreading_factor == 9);
     ui.key(UiKey::Enter); // Keep path hash.
-    ui.key(UiKey::Enter); // Discover scopes with the edited radio parameters.
+    ui.key(UiKey::Down); ui.key(UiKey::Enter); // Discover scopes with edited radio parameters.
     assert(ui.screen() == UiScreen::RadioSetupDiscoveryConfirm);
     assert(saveSimulatorScreenshot(out + "/radio-setup-discovery-confirm-320x170.ppm"));
     ui.key(UiKey::Enter); // User consent: temporarily apply edited SF, then scan.
-    assert(ui.screen() == UiScreen::RadioSetupDiscoveryResults && live.spreading_factor == 9);
+    assert(ui.screen() == UiScreen::RadioSetupScope && live.spreading_factor == 9);
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::RadioSetupScope && live.spreading_factor == 9);
     ui.key(UiKey::Back); ui.key(UiKey::Back); ui.key(UiKey::Back);
@@ -1070,9 +1538,9 @@ int main(int argc, char** argv) {
     ui.key(UiKey::Enter); // Name -> profiles.
     ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter); // Australia (Narrow) -> path hash.
     ui.key(UiKey::Enter); // Hash -> scope.
-    ui.key(UiKey::Down); ui.key(UiKey::Enter); // Manual scope (keep current value).
-    ui.key(UiKey::Enter); // Accept scope and review.
-    for (int i = 0; i < 4; ++i) ui.key(UiKey::Down);
+    ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Down); // Review (profile changed; skip discovery).
+    ui.key(UiKey::Enter);
+    for (int i = 0; i < 4; ++i) ui.key(UiKey::Down); // Apply.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupResult);
     assert(ui.radioSetupResultForTest() == "radio.apply_failed");
@@ -1104,9 +1572,10 @@ int main(int argc, char** argv) {
     assert(ui.pageTitleForTest() == "3/4 · Długość skrótu");
     assert(saveSimulatorScreenshot(out + "/radio-setup-path-hash-pl-320x170.ppm"));
     ui.key(UiKey::Enter); // Scope.
-    assert(ui.pageTitleForTest() == "4/4 · Zakres Flood");
+    assert(ui.pageTitleForTest() == "4/4 · Zakres regionu");
     assert(saveSimulatorScreenshot(out + "/radio-setup-scope-pl-320x170.ppm"));
-    ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter); // No scope -> review.
+    for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review after the saved region row.
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.pageTitleForTest() == "Przegląd i zastosuj");
     assert(saveSimulatorScreenshot(out + "/radio-setup-review-pl-320x170.ppm"));
@@ -1333,6 +1802,15 @@ int main(int argc, char** argv) {
                                    "Waiting for reply - sent by saved path") ==
            "Oczekiwanie na odpowiedź — wysłano zapisaną trasą");
     assert(uiText(kPolishLanguage, "message.unknown_time") == "nieznany czas");
+    assert(uiFormat(kEnglishLanguage, "message.hash_bytes", {{"count", "2"}}) == "2-byte");
+    assert(uiFormat(kPolishLanguage, "message.hash_bytes", {{"count", "2"}}) == "2-byte");
+    assert(uiFormat(kEnglishLanguage, "radio.hash_byte_one", {{"count", "1"}}) == "1 byte");
+    assert(uiFormat(kEnglishLanguage, "radio.hash_bytes", {{"count", "2"}}) == "2 bytes");
+    assert(uiFormat(kEnglishLanguage, "radio.hash_bytes", {{"count", "3"}}) == "3 bytes");
+    assert(uiFormat(kPolishLanguage, "radio.hash_byte_one", {{"count", "1"}}) == "1 bajt");
+    assert(uiFormat(kPolishLanguage, "radio.hash_bytes", {{"count", "2"}}) == "2 bajty");
+    assert(uiFormat(kPolishLanguage, "radio.hash_bytes", {{"count", "3"}}) == "3 bajty");
+    assert(uiFormat(kPolishLanguage, "message.hash_byte_one", {{"count", "1"}}) == "1-byte");
     assert(uiFormat(kPolishLanguage, "discovery.found_count", {{"count", "3"}}) ==
            "Znalezione przemienniki: 3");
     assert(uiDisplaySender(kPolishLanguage, "Channel", false, false) == "Kanał");
@@ -3106,6 +3584,65 @@ int main(int argc, char** argv) {
     assert(keyboard_ui.draft() == "ź Ż"); // Sym does not become text
     keyboard.dispatchKeyEvent(KEY_A, 1, false, true, keyboard_ui);
     assert(keyboard_ui.draft() == "ź Ża"); // releasing Alt restores US typing
+  }
+
+  // The built-in TCA8418 keyboard emits dedicated keycodes for its blue Sym
+  // layer. Map the reference table only for that device; outside an editor
+  // the same chords are consumed instead of becoming menu actions.
+  {
+    FakeTransport symbol_io;
+    CompanionTools symbol_client(symbol_io);
+    const std::string symbol_dir = out + "/keyboard-sym-layer-ui-test";
+    std::filesystem::remove_all(symbol_dir);
+    CompanionUi symbol_ui(symbol_client, {{0, "Public"}}, symbol_dir, identity_a);
+    symbol_ui.key(UiKey::Enter);
+    symbol_ui.key(UiKey::Tab);
+    EvdevKeyboard builtin;
+    auto key = [&](int code, bool shift = false) {
+      assert(builtin.dispatchKeyEvent(code, 1, shift, true, symbol_ui, false, nullptr, true));
+      assert(builtin.dispatchKeyEvent(code, 0, shift, true, symbol_ui, false, nullptr, true));
+    };
+    key(KEY_P); key(KEY_L);
+    builtin.dispatchKeyEvent(KEY_CD, 1, false, true, symbol_ui, false, nullptr, true);
+    key(71); // Blue Sym + M5 key mapped to '-'.
+    builtin.dispatchKeyEvent(KEY_CD, 0, false, true, symbol_ui, false, nullptr, true);
+    key(KEY_B); key(KEY_I); key(KEY_A);
+    assert(symbol_ui.draft() == "pl-bia");
+
+    static constexpr int sym_codes[] = {
+        26, 27, 39, 40, 41, 43, 51, 52, 53, 94, 55, 69, 70, 71, 72, 73,
+        74, 75, 76, 77, 79, 80, 81, 82, 83, 85, 86, 89, 90, 91, 92, 93};
+    const std::string sym_text = "!@#$%^&*()~`_-+=[]{};:'\"<>\\|,./?";
+    assert(sym_text.size() == std::size(sym_codes));
+    for (size_t i = 0; i < std::size(sym_codes); ++i)
+      key(sym_codes[i], (i % 2) != 0); // Shift does not alter dedicated Sym codes.
+    assert(symbol_ui.draft() == "pl-bia" + sym_text);
+
+    FakeTransport menu_io;
+    CompanionTools menu_client(menu_io);
+    CompanionUi menu_ui(menu_client, {{0, "Public"}}, out + "/keyboard-sym-no-actions", identity_a);
+    const size_t selected = menu_ui.selectedChannel();
+    const uint64_t generation = menu_ui.renderGeneration();
+    for (const int code : sym_codes)
+      assert(builtin.dispatchKeyEvent(code, 1, false, false, menu_ui, false, nullptr, true));
+    assert(menu_ui.screen() == UiScreen::Channels && menu_ui.selectedChannel() == selected);
+    assert(menu_ui.renderGeneration() == generation && menu_io.outgoing.empty());
+
+    FakeTransport external_io;
+    CompanionTools external_client(external_io);
+    const std::string external_dir = out + "/keyboard-external-symbols";
+    std::filesystem::remove_all(external_dir);
+    CompanionUi external_ui(external_client, {{0, "Public"}}, external_dir, identity_a);
+    external_ui.key(UiKey::Enter);
+    external_ui.key(UiKey::Tab);
+    assert(external_ui.composerFocused());
+    EvdevKeyboard external;
+    assert(external.dispatchKeyEvent(KEY_MINUS, 1, false, true, external_ui));
+    assert(external_ui.draft() == "-");
+    assert(external.dispatchKeyEvent(KEY_EQUAL, 1, true, true, external_ui));
+    assert(external_ui.draft() == "-+");
+    assert(external.dispatchKeyEvent(KEY_SLASH, 1, true, true, external_ui));
+    assert(external_ui.draft() == "-+?");
   }
 
   // All nine lowercase and uppercase Polish programmer-layout chords.
@@ -5745,11 +6282,12 @@ int main(int argc, char** argv) {
   // About reports the upstream Companion base and independent GUI version
   // without the removed Cardputer release-number line.
   {
-    const auto release = appReleaseInfo("v1.19.0-gui0.2.1");
+    const auto release = appReleaseInfo("v1.19.0-gui0.3.0");
     assert(release.companion_version == "1.19.0");
     assert(appReleaseInfo("v1.19.0-gui0.2.1-pkg1").companion_version == "1.19.0");
+    assert(appReleaseInfo("v1.19.0-gui0.3.0-pkg1").companion_version == "1.19.0");
     assert(appReleaseInfo("v1.19.0-cardputer-zero.7").companion_version == "1.19.0");
-    assert(appGuiVersion() == "0.2.1");
+    assert(appGuiVersion() == "0.3.0");
     assert(uiDictionariesHaveSameKeys());
     auto render_about = [&](UiLanguage language, const std::string& suffix) {
       const std::string state = out + "/about-version-" + suffix;
@@ -5760,7 +6298,7 @@ int main(int argc, char** argv) {
       FakeTransport io;
       CompanionTools tools(io);
       CompanionUi ui(tools, {{0, "Public"}}, state, identity_a);
-      ui.setAppVersionForTest("v1.19.0-gui0.2.1");
+      ui.setAppVersionForTest("v1.19.0-gui0.3.0");
       ui.setStatusHeaderForTest({"12:34", 77, false, true});
       ui.key(UiKey::Right); ui.key(UiKey::Right); ui.key(UiKey::Right); // Setup
       for (int i = 0; i < 7; ++i) ui.key(UiKey::Down); // About
@@ -5770,6 +6308,43 @@ int main(int argc, char** argv) {
     };
     assert(render_about(kEnglishLanguage, "en"));
     assert(render_about(kPolishLanguage, "pl"));
+  }
+
+  // Correlate a live RX_LOG_DATA frame with the queued channel text, persist
+  // its confirmed scope and route width, then reopen the GUI and detail view.
+  {
+    const std::string state = out + "/channel-message-scope-persistence";
+    std::filesystem::remove_all(state);
+    const std::vector<uint8_t> channel_secret(16, 0x31);
+    const std::vector<uint8_t> scope_key(16, 0x73);
+    const std::vector<uint8_t> identity(32, 0xaa);
+    const std::string text = "Fictional sender: scope sample";
+    constexpr uint32_t timestamp = 1800000001;
+    FakeTransport io;
+    io.incoming.push_back(makeRxChannelPacket(channel_secret, timestamp, text, 0, scope_key));
+    io.incoming.push_back({0x83});
+    io.incoming.push_back(channelQueueFrame(0, timestamp, text, 0x43));
+    io.incoming.push_back({10});
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public", channel_secret}}, state, identity);
+    ui.setKnownFloodScope("received-scope", scope_key);
+    ui.pollCompanion(0);
+    ui.pollCompanion(0);
+    auto messages = ui.messages();
+    assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
+           messages[0].path_len == 0x43);
+    ui.key(UiKey::Enter);
+    ui.key(UiKey::Enter);
+    assert(ui.messageDetailOpen());
+
+    FakeTransport reopened_io;
+    CompanionTools reopened_client(reopened_io);
+    CompanionUi reopened(reopened_client, {{0, "Public", channel_secret}}, state, identity);
+    reopened.key(UiKey::Enter);
+    reopened.key(UiKey::Enter);
+    messages = reopened.messages();
+    assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
+           messages[0].path_len == 0x43);
   }
 
   return 0;
