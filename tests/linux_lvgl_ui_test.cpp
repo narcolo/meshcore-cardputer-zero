@@ -101,7 +101,8 @@ static std::vector<uint8_t> channelQueueFrame(uint8_t channel_index, uint32_t ti
 
 static std::vector<uint8_t> makeRxChannelPacket(const std::vector<uint8_t>& channel_secret,
     uint32_t timestamp, const std::string& text, uint8_t route,
-    const std::vector<uint8_t>& scope_key = {}, uint8_t attempt = 0) {
+    const std::vector<uint8_t>& scope_key = {}, uint8_t attempt = 0,
+    uint8_t path_len = 0, const std::vector<uint8_t>& hop_hashes = {}) {
   assert(channel_secret.size() == 16);
   std::vector<uint8_t> plain(5 + text.size(), 0);
   for (int i = 0; i < 4; ++i) plain[i] = static_cast<uint8_t>(timestamp >> (8 * i));
@@ -143,7 +144,11 @@ static std::vector<uint8_t> makeRxChannelPacket(const std::vector<uint8_t>& chan
     raw.push_back(static_cast<uint8_t>(code >> 8));
     raw.insert(raw.end(), {0, 0});
   }
-  raw.push_back(0);
+  const size_t path_bytes = static_cast<size_t>(path_len & 0x3f) *
+      (static_cast<size_t>(path_len >> 6) + 1);
+  assert(path_bytes == hop_hashes.size());
+  raw.push_back(path_len);
+  raw.insert(raw.end(), hop_hashes.begin(), hop_hashes.end());
   raw.insert(raw.end(), payload.begin(), payload.end());
   std::vector<uint8_t> rx{0x88, 0, 0};
   rx.insert(rx.end(), raw.begin(), raw.end());
@@ -190,6 +195,17 @@ static void testChannelMessageScopeResolution() {
   auto result = resolveIncomingChannelScope(channels, {scoped}, 4, timestamp, text, known);
   assert(result.state == ChannelScopeState::Confirmed && result.scope == "received-scope");
   assert(result.matching_rx_frames == std::vector<size_t>{0});
+  for (const auto& route : std::vector<std::pair<uint8_t, std::vector<uint8_t>>>{
+           {0x02, {0x11, 0x22}}, {0x42, {0x11, 0x22, 0x33, 0x44}},
+           {0x82, {0x11, 0x22, 0x33, 0x44, 0x55, 0x66}}, {0x80, {}}}) {
+    const auto packet = makeRxChannelPacket(channel_secret, timestamp, text, 0,
+        received_key, 0, route.first, route.second);
+    const auto route_result = resolveIncomingChannelScope(
+        channels, {packet}, 4, timestamp, text, known);
+    assert(route_result.state == ChannelScopeState::Confirmed &&
+           route_result.has_packet_details && route_result.path_len == route.first &&
+           route_result.hop_hashes == route.second && route_result.raw_packet.size() > 0);
+  }
   const auto unscoped = makeRxChannelPacket(channel_secret, timestamp, text, 1);
   result = resolveIncomingChannelScope(channels, {unscoped}, 4, timestamp, text, known);
   assert(result.state == ChannelScopeState::Unscoped && result.scope.empty());
@@ -205,7 +221,8 @@ static void testChannelMessageScopeResolution() {
   // associated with the queued message when the same payload was observed
   // through multiple scoped routes.
   assert(result.state == ChannelScopeState::Confirmed &&
-         result.scope == "current-default" && result.matching_rx_frames.size() == 2);
+         result.scope == "current-default" && result.matching_rx_frames.size() == 2 &&
+         !result.has_packet_details);
   result = resolveIncomingChannelScope(channels, {other_scope, scoped}, 4, timestamp, text, known);
   assert(result.state == ChannelScopeState::Confirmed &&
          result.scope == "received-scope" && result.matching_rx_frames.size() == 2);
@@ -6320,10 +6337,12 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> identity(32, 0xaa);
     const std::string text = "Fictional sender: scope sample";
     constexpr uint32_t timestamp = 1800000001;
+    const std::vector<uint8_t> hop_hashes{0x11, 0x22, 0x33, 0x44};
     FakeTransport io;
-    io.incoming.push_back(makeRxChannelPacket(channel_secret, timestamp, text, 0, scope_key));
+    io.incoming.push_back(makeRxChannelPacket(channel_secret, timestamp, text, 0,
+        scope_key, 0, 0x42, hop_hashes));
     io.incoming.push_back({0x83});
-    io.incoming.push_back(channelQueueFrame(0, timestamp, text, 0x43));
+    io.incoming.push_back(channelQueueFrame(0, timestamp, text, 0x42));
     io.incoming.push_back({10});
     CompanionTools client(io);
     CompanionUi ui(client, {{0, "Public", channel_secret}}, state, identity);
@@ -6332,9 +6351,32 @@ int main(int argc, char** argv) {
     ui.pollCompanion(0);
     auto messages = ui.messages();
     assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
-           messages[0].path_len == 0x43);
+           messages[0].path_len == 0x42 && messages[0].has_raw_packet &&
+           messages[0].raw_path_len == 0x42 && messages[0].hop_hashes == hop_hashes);
     ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen());
+    const size_t selected_message = ui.selectedMessage();
+    const size_t message_offset = ui.messageOffset();
+    ui.key(UiKey::ViewRaw);
+    assert(ui.screen() == UiScreen::MessageRaw && !ui.messageDetailOpen());
+    assert(saveSimulatorScreenshot(out + "/message-view-raw-320x170.ppm"));
+    ui.key(UiKey::Down);
+    assert(ui.rawMessageScrollPositionForTest() > 0);
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen() &&
+           ui.selectedMessage() == selected_message && ui.messageOffset() == message_offset);
     ui.key(UiKey::Enter);
+    assert(ui.messageDetailOpen());
+    ui.key(UiKey::ViewRaw);
+    assert(ui.screen() == UiScreen::MessageRaw && ui.messageDetailOpen());
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::Conversation && ui.messageDetailOpen());
+    ui.key(UiKey::Enter); // Enter still opens Reply from the opened-message view.
+    assert(ui.composerFocused());
+    const std::string reply_prefix = ui.draft();
+    assert(EvdevKeyboard::keyEvent(KEY_V, 1, false, true, ui));
+    assert(ui.draft() == reply_prefix + "v"); // V remains a letter after the reply prefix.
+    ui.key(UiKey::Back);
     assert(ui.messageDetailOpen());
 
     FakeTransport reopened_io;
@@ -6344,7 +6386,11 @@ int main(int argc, char** argv) {
     reopened.key(UiKey::Enter);
     messages = reopened.messages();
     assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
-           messages[0].path_len == 0x43);
+           messages[0].path_len == 0x42 && messages[0].has_raw_packet &&
+           messages[0].raw_path_len == 0x42 && messages[0].hop_hashes == hop_hashes);
+    reopened.key(UiKey::ViewRaw);
+    assert(reopened.screen() == UiScreen::MessageRaw);
+    assert(saveSimulatorScreenshot(out + "/message-view-raw-reopened-320x170.ppm"));
   }
 
   return 0;

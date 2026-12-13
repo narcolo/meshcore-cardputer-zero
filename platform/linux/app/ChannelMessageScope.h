@@ -17,6 +17,10 @@ enum class ChannelScopeState { MissingRx, Unscoped, Confirmed, Unknown, Ambiguou
 struct ChannelScopeResolution {
   ChannelScopeState state = ChannelScopeState::MissingRx;
   std::string scope;
+  bool has_packet_details = false;
+  uint8_t path_len = 0xff;
+  std::vector<uint8_t> hop_hashes;
+  std::vector<uint8_t> raw_packet;
   // Indices in the supplied RX frame sequence that exactly matched this
   // message. Callers consume these so a later identical message cannot reuse
   // a stale packet association.

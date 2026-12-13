@@ -32,6 +32,9 @@ struct ParsedChannelPacket {
   uint32_t timestamp = 0;
   std::string text;
   std::vector<uint8_t> payload;
+  uint8_t path_len = 0xff;
+  std::vector<uint8_t> hop_hashes;
+  std::vector<uint8_t> raw_packet;
 };
 
 bool decodeChannelPacket(const std::vector<uint8_t>& raw,
@@ -52,9 +55,13 @@ bool decodeChannelPacket(const std::vector<uint8_t>& raw,
   }
   if (offset >= raw.size()) return false;
   const uint8_t path = raw[offset++];
+  decoded.path_len = path;
   const size_t path_bytes = static_cast<size_t>(path & 0x3f) *
       (static_cast<size_t>(path >> 6) + 1);
   if (path_bytes > 64 || path_bytes > raw.size() - offset) return false;
+  decoded.hop_hashes.assign(raw.begin() + static_cast<std::ptrdiff_t>(offset),
+                            raw.begin() + static_cast<std::ptrdiff_t>(offset + path_bytes));
+  decoded.raw_packet = raw;
   offset += path_bytes;
   if (raw.size() - offset < 1 + 2 + kAesBlockSize) return false;
 
@@ -162,6 +169,7 @@ ChannelScopeResolution resolveIncomingChannelScope(
     const std::vector<KnownFloodScope>& known_scopes) {
   std::vector<ChannelScopeResolution> associated;
   std::vector<std::vector<uint8_t>> associated_payloads;
+  std::vector<ParsedChannelPacket> associated_packets;
   std::vector<size_t> matching_frames;
   for (size_t frame_index = 0; frame_index < rx_log_frames.size(); ++frame_index) {
     const auto& frame = rx_log_frames[frame_index];
@@ -174,6 +182,7 @@ ChannelScopeResolution resolveIncomingChannelScope(
     auto classified = classify(packet, known_scopes);
     associated.push_back(std::move(classified));
     associated_payloads.push_back(packet.payload);
+    associated_packets.push_back(std::move(packet));
     matching_frames.push_back(frame_index);
   }
   if (associated.empty()) {
@@ -190,6 +199,17 @@ ChannelScopeResolution resolveIncomingChannelScope(
   // and a reverse lookup can attach the wrong scope. In that case preserve
   // the label as unknown rather than choosing an unprovable association.
   ChannelScopeResolution result = associated.back();
+  const auto& selected_packet = associated_packets.back();
+  const bool same_raw_packet = std::all_of(associated_packets.begin(), associated_packets.end(),
+      [&](const ParsedChannelPacket& packet) {
+        return packet.raw_packet == selected_packet.raw_packet;
+      });
+  if (same_raw_packet) {
+    result.has_packet_details = true;
+    result.path_len = selected_packet.path_len;
+    result.hop_hashes = selected_packet.hop_hashes;
+    result.raw_packet = selected_packet.raw_packet;
+  }
   for (size_t i = 0; i + 1 < associated.size(); ++i) {
     if (associated_payloads[i] != associated_payloads.back() &&
         (associated[i].state != result.state || associated[i].scope != result.scope)) {

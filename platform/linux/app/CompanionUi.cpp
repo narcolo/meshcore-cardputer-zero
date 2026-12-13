@@ -682,8 +682,17 @@ const std::vector<UiMessage>& CompanionUi::messages() const {
   auto found = channel_history_indexes_.find(slot);
   if (found != channel_history_indexes_.end()) {
     std::vector<StoredUiMessage> stored;
-    if (history_store_.loadPage(found->second, 0, found->second.record_offsets.size(), stored, error))
-      for (auto& m : stored) messages_test_cache_.push_back({std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel", m.outgoing, m.timestamp, m.path_len, 0, 0, std::move(m.scope)});
+    if (history_store_.loadPage(found->second, 0, found->second.record_offsets.size(), stored, error)) {
+      for (auto& m : stored) {
+        UiMessage loaded{std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel",
+                         m.outgoing, m.timestamp, m.path_len, 0, 0, std::move(m.scope)};
+        loaded.has_raw_packet = m.has_raw_packet;
+        loaded.raw_path_len = m.raw_path_len;
+        loaded.hop_hashes = std::move(m.hop_hashes);
+        loaded.raw_packet = std::move(m.raw_packet);
+        messages_test_cache_.push_back(std::move(loaded));
+      }
+    }
     auto pending = history_.find(slot);
     if (pending != history_.end()) messages_test_cache_.insert(messages_test_cache_.end(), pending->second.begin(), pending->second.end());
     return messages_test_cache_;
@@ -740,8 +749,17 @@ const UiMessage& CompanionUi::messageAt(size_t message_index) const {
       if (index != channel_history_indexes_.end() && page_start < persisted_count) {
         std::vector<StoredUiMessage> page;
         const size_t take = std::min(page_size, persisted_count - page_start);
-        if (history_store_.loadPage(index->second, page_start, take, page, error))
-          for (auto& m : page) message_page_cache_.push_back({std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel", m.outgoing, m.timestamp, m.path_len, 0, 0, std::move(m.scope)});
+        if (history_store_.loadPage(index->second, page_start, take, page, error)) {
+          for (auto& m : page) {
+            UiMessage loaded{std::move(m.text), std::move(m.state), m.outgoing ? "You" : "Channel",
+                             m.outgoing, m.timestamp, m.path_len, 0, 0, std::move(m.scope)};
+            loaded.has_raw_packet = m.has_raw_packet;
+            loaded.raw_path_len = m.raw_path_len;
+            loaded.hop_hashes = std::move(m.hop_hashes);
+            loaded.raw_packet = std::move(m.raw_packet);
+            message_page_cache_.push_back(std::move(loaded));
+          }
+        }
         else status_ = "History unavailable: " + error;
       }
     }
@@ -1291,6 +1309,23 @@ size_t CompanionUi::visibleMessageRows() const {
 }
 
 void CompanionUi::key(UiKey key_value) {
+  if (screen_ == UiScreen::MessageRaw) {
+    if (key_value == UiKey::Back) {
+      screen_ = UiScreen::Conversation;
+      render();
+    } else if (key_value == UiKey::Up || key_value == UiKey::PageUp || key_value == UiKey::Home) {
+      const int32_t step = key_value == UiKey::Home ? lv_obj_get_scroll_y(content_) :
+          (key_value == UiKey::PageUp ? 78 : 20);
+      lv_obj_scroll_to_y(content_, std::max<int32_t>(0, lv_obj_get_scroll_y(content_) - step), LV_ANIM_OFF);
+      message_raw_scroll_position_ = lv_obj_get_scroll_y(content_);
+    } else if (key_value == UiKey::Down || key_value == UiKey::PageDown || key_value == UiKey::End) {
+      const int32_t step = key_value == UiKey::End ? lv_obj_get_scroll_bottom(content_) :
+          (key_value == UiKey::PageDown ? 78 : 20);
+      lv_obj_scroll_to_y(content_, lv_obj_get_scroll_y(content_) + step, LV_ANIM_OFF);
+      message_raw_scroll_position_ = lv_obj_get_scroll_y(content_);
+    }
+    return;
+  }
   if (key_value == UiKey::Service && screen_ != UiScreen::Service) {
     saveDraftFromWidget();
     return_screen_ = screen_;
@@ -2359,6 +2394,14 @@ void CompanionUi::key(UiKey key_value) {
     direct_conversation_ = false;
     active_reply_sender_.clear();
     composer_focused_ = false;
+    render();
+    return;
+  }
+  if (key_value == UiKey::ViewRaw && screen_ == UiScreen::Conversation &&
+      !composer_focused_ && selected_message_ < messageCount() &&
+      (!direct_conversation_ || message_detail_open_)) {
+    message_raw_scroll_position_ = 0;
+    screen_ = UiScreen::MessageRaw;
     render();
     return;
   }
@@ -3484,6 +3527,12 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
                       incoming.path_len};
     if (scope_resolution.state == ChannelScopeState::Confirmed)
       pending.scope = scope_resolution.scope;
+    if (scope_resolution.has_packet_details) {
+      pending.has_raw_packet = true;
+      pending.raw_path_len = scope_resolution.path_len;
+      pending.hop_hashes = scope_resolution.hop_hashes;
+      pending.raw_packet = scope_resolution.raw_packet;
+    }
     history_[slot].push_back(std::move(pending));
     ++unread_[slot];
     status_ = "History unavailable";
@@ -3493,17 +3542,35 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
     StoredUiMessage stored{incoming.timestamp, false, "", incoming.text, incoming.path_len};
     if (scope_resolution.state == ChannelScopeState::Confirmed)
       stored.scope = scope_resolution.scope;
+    if (scope_resolution.has_packet_details) {
+      stored.has_raw_packet = true;
+      stored.raw_path_len = scope_resolution.path_len;
+      stored.hop_hashes = scope_resolution.hop_hashes;
+      stored.raw_packet = scope_resolution.raw_packet;
+    }
     if (!history_store_.append(found->second, stored, message_index, error)) {
       UiMessage pending{incoming.text, "", "Channel", false, incoming.timestamp,
                         incoming.path_len};
       if (scope_resolution.state == ChannelScopeState::Confirmed)
         pending.scope = scope_resolution.scope;
+      if (scope_resolution.has_packet_details) {
+        pending.has_raw_packet = true;
+        pending.raw_path_len = scope_resolution.path_len;
+        pending.hop_hashes = scope_resolution.hop_hashes;
+        pending.raw_packet = scope_resolution.raw_packet;
+      }
       history_[slot].push_back(std::move(pending));
       status_ = "History save failed: " + error;
-    } else if (scope_resolution.state == ChannelScopeState::Confirmed &&
-               !history_store_.setScope(found->second, message_index,
-                                        scope_resolution.scope, error)) {
-      status_ = "Message scope save failed: " + error;
+    } else {
+      if (scope_resolution.state == ChannelScopeState::Confirmed &&
+          !history_store_.setScope(found->second, message_index,
+                                   scope_resolution.scope, error))
+        status_ = "Message scope save failed: " + error;
+      if (scope_resolution.has_packet_details &&
+          !history_store_.setRawPacket(found->second, message_index,
+              {scope_resolution.path_len, scope_resolution.hop_hashes,
+               scope_resolution.raw_packet}, error))
+        status_ = "Message raw packet save failed: " + error;
     }
     if (!current) {
       ++unread_[slot];
@@ -4271,6 +4338,8 @@ void CompanionUi::render() {
   ++render_generation_;
   if (message_detail_open_ && detail_scroll_)
     detail_scroll_position_ = lv_obj_get_scroll_y(detail_scroll_);
+  if (screen_ == UiScreen::MessageRaw && content_)
+    message_raw_scroll_position_ = lv_obj_get_scroll_y(content_);
   if (screen_ == UiScreen::RepeaterStatus && content_)
     repeater_status_scroll_y_ = lv_obj_get_scroll_y(content_);
   if (screen_ == UiScreen::RepeaterNeighbours && content_)
@@ -4391,6 +4460,8 @@ void CompanionUi::render() {
     header_title = tr("radio.profile_confirm");
   } else if (screen_ == UiScreen::RadioProfileResult) {
     header_title = tr("radio.profile_result");
+  } else if (screen_ == UiScreen::MessageRaw) {
+    header_title = tr("message.raw_title");
   } else {
     header_title = tr("nav.message");
   }
@@ -4432,6 +4503,7 @@ void CompanionUi::render() {
   }
   if (screen_ == UiScreen::Tools || screen_ == UiScreen::RepeaterDiscovery ||
       screen_ == UiScreen::GnssStatus ||
+      screen_ == UiScreen::MessageRaw ||
       screen_ == UiScreen::SharePositionDestinations ||
       screen_ == UiScreen::KeyboardSettings || screen_ == UiScreen::LanguageSettings ||
       screen_ == UiScreen::ThemeSettings) {
@@ -4473,6 +4545,7 @@ void CompanionUi::render() {
   else if (screen_ == UiScreen::KeyboardSettings) renderKeyboardSettings();
   else if (screen_ == UiScreen::LanguageSettings) renderLanguageSettings();
   else if (screen_ == UiScreen::ThemeSettings) renderThemeSettings();
+  else if (screen_ == UiScreen::MessageRaw) renderMessageRaw();
   else renderConversation();
 
   if (!full_message) {
@@ -4555,6 +4628,7 @@ void CompanionUi::render() {
             ? tr("hint.confirm") :
         screen_ == UiScreen::RepeaterLogin
             ? (repeater_login_state_ == RepeaterLoginState::Waiting ? tr("hint.login_wait") : tr("hint.login_back")) :
+        screen_ == UiScreen::MessageRaw ? tr("hint.raw_scroll") :
         screen_ == UiScreen::About ? tr("hint.back") :
         screen_ == UiScreen::Service ? tr("hint.setup") :
         screen_ == UiScreen::CompanionMenu ? tr("hint.companion_menu") :
@@ -4583,7 +4657,9 @@ void CompanionUi::render() {
         screen_ == UiScreen::RadioSetupDiscoveryResults ? tr("hint.radio_select") :
         screen_ == UiScreen::KeyboardSettings || screen_ == UiScreen::LanguageSettings || screen_ == UiScreen::ThemeSettings ? tr("hint.settings") :
         (composer_focused_ ? tr(editor_over_limit ? "hint.composer_blocked" : "hint.composer_send")
-                           : tr("hint.reading"));
+                           : screen_ == UiScreen::Conversation && !direct_conversation_ &&
+                               !message_detail_open_ && messageCount() != 0
+                               ? tr("hint.message_view_raw") : tr("hint.reading"));
     lv_obj_t* hint_label = label(footer, hint.c_str(), 7, 5,
         editing ? 194 : 306, 17, &lv_font_montserrat_10,
         tools_status ? (tools_result_error_ ? kError : kAccent) :
@@ -7167,6 +7243,82 @@ void CompanionUi::renderRepeaterDiscovery() {
   if (selected_row) lv_obj_scroll_to_view(selected_row, LV_ANIM_OFF);
 }
 
+void CompanionUi::renderMessageRaw() {
+  if (selected_message_ >= messageCount()) {
+    label(content_, tr("message.raw_unavailable").c_str(), 8, 8, 290, 18,
+          &lv_font_montserrat_12, kMuted);
+    return;
+  }
+  const UiMessage& message = messageAt(selected_message_);
+  const uint8_t route = message.has_raw_packet ? message.raw_path_len : message.path_len;
+  const std::string route_line = messageRouteMetadata(message.timestamp, route, language_, {});
+  lv_obj_t* route_label = label(content_, route_line.c_str(), 5, 2, 300, 14,
+                                &lv_font_montserrat_10, kText);
+  lv_label_set_long_mode(route_label, LV_LABEL_LONG_DOT);
+  const std::string region = uiFormat(language_, "message.raw_region", {
+      {"name", message.scope.empty() ? tr("message.raw_unavailable") : message.scope}});
+  lv_obj_t* region_label = label(content_, region.c_str(), 5, 17, 300, 14,
+                                 &lv_font_montserrat_10, kMuted);
+  lv_label_set_long_mode(region_label, LV_LABEL_LONG_DOT);
+
+  int y = 35;
+  label(content_, tr("message.raw_hop_hashes").c_str(), 5, y, 300, 15,
+        &lv_font_montserrat_12, kAccent);
+  y += 16;
+  if (!message.has_raw_packet) {
+    label(content_, tr("message.raw_unavailable").c_str(), 5, y, 300, 14,
+          &lv_font_montserrat_10, kMuted);
+    y += 15;
+  } else {
+    const unsigned hops = message.raw_path_len & 0x3f;
+    const unsigned width = (message.raw_path_len >> 6) + 1;
+    if (hops == 0) {
+      label(content_, tr("message.raw_zero_hops").c_str(), 5, y, 300, 14,
+            &lv_font_montserrat_10, kMuted);
+      y += 15;
+    } else {
+      static constexpr char digits[] = "0123456789ABCDEF";
+      for (unsigned hop = 0; hop < hops; ++hop) {
+        std::string bytes;
+        const size_t start = static_cast<size_t>(hop) * width;
+        if (start + width > message.hop_hashes.size()) break;
+        for (unsigned byte = 0; byte < width; ++byte) {
+          if (byte) bytes += ' ';
+          const uint8_t value = message.hop_hashes[start + byte];
+          bytes += digits[value >> 4]; bytes += digits[value & 0x0f];
+        }
+        const std::string line = uiFormat(language_, "message.raw_hop", {
+            {"index", std::to_string(hop + 1)}, {"hash", bytes}});
+        label(content_, line.c_str(), 5, y, 300, 14, &lv_font_montserrat_10, kText);
+        y += 14;
+      }
+    }
+  }
+  label(content_, tr("message.raw_packet").c_str(), 5, y, 300, 15,
+        &lv_font_montserrat_12, kAccent);
+  y += 16;
+  if (!message.has_raw_packet || message.raw_packet.empty()) {
+    label(content_, tr("message.raw_unavailable").c_str(), 5, y, 300, 14,
+          &lv_font_montserrat_10, kMuted);
+  } else {
+    static constexpr char digits[] = "0123456789ABCDEF";
+    constexpr size_t bytes_per_line = 14;
+    for (size_t start = 0; start < message.raw_packet.size(); start += bytes_per_line) {
+      const size_t end = std::min(message.raw_packet.size(), start + bytes_per_line);
+      std::string line;
+      for (size_t i = start; i < end; ++i) {
+        if (i != start) line += ' ';
+        const uint8_t value = message.raw_packet[i];
+        line += digits[value >> 4]; line += digits[value & 0x0f];
+      }
+      label(content_, line.c_str(), 5, y, 300, 13, &lv_font_montserrat_10, kText);
+      y += 13;
+    }
+  }
+  lv_obj_update_layout(content_);
+  lv_obj_scroll_to_y(content_, message_raw_scroll_position_, LV_ANIM_OFF);
+}
+
 void CompanionUi::renderConversation() {
   const size_t log_size = messageCount();
   if (message_detail_open_ && !composer_focused_ && selected_message_ < log_size) {
@@ -7431,6 +7583,7 @@ bool EvdevKeyboard::keyEvent(int code, int value, bool shift, bool compose, Comp
   if (code == KEY_S && !compose) return nav(UiKey::Service);
   if (code == KEY_A && !compose) return nav(UiKey::Actions);
   if (code == KEY_R && !compose) return nav(UiKey::Refresh);
+  if (code == KEY_V && !compose) return nav(UiKey::ViewRaw);
   if (code == KEY_BACKSPACE) return nav(UiKey::Backspace);
   if (code == KEY_DELETE) return nav(UiKey::Delete);
   if (code == KEY_UP || (code == KEY_F && !compose)) return nav(UiKey::Up);

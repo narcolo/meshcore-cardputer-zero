@@ -39,8 +39,8 @@ enum class UiScreen { Channels, ChannelManagement, Contacts, Tools, RepeaterDisc
                       RadioSetupDiscoveryConfirm, RadioSetupDiscoveryResults,
                       RadioSetupReview, RadioSetupResult, RadioProfileEditor,
                       RadioProfileConfirm, RadioProfileResult, KeyboardSettings,
-                      LanguageSettings, ThemeSettings, About };
-enum class UiKey { Up, Down, Left, Right, Enter, Send, Back, Backspace, Delete, Tab, PageUp, PageDown, Home, End, Actions, Service, Refresh };
+                      LanguageSettings, ThemeSettings, About, MessageRaw };
+enum class UiKey { Up, Down, Left, Right, Enter, Send, Back, Backspace, Delete, Tab, PageUp, PageDown, Home, End, Actions, Service, Refresh, ViewRaw };
 enum class ServiceAction { None, Start, Stop, Enable, Disable };
 enum class RepeaterDiscoveryState { Idle, Scanning, Results, NoReplies, CommandError };
 enum class ChannelManagementState { AddTypeChoice, NameEntry, PrivateKeyChoice,
@@ -56,6 +56,10 @@ struct UiMessage {
   uint32_t received_timestamp = 0;
   uint64_t diagnostic_id = 0;
   std::string scope;
+  bool has_raw_packet = false;
+  uint8_t raw_path_len = 0xff;
+  std::vector<uint8_t> hop_hashes;
+  std::vector<uint8_t> raw_packet;
 };
 
 struct SharePositionDestination {
@@ -188,6 +192,9 @@ class CompanionUi {
   bool messageDetailOpen() const { return message_detail_open_; }
   bool detailHintVisible() const { return detail_hint_visible_; }
   int32_t detailScrollPosition() const;
+  int32_t rawMessageScrollPositionForTest() const {
+    return screen_ == UiScreen::MessageRaw && content_ ? lv_obj_get_scroll_y(content_) : 0;
+  }
   int composerHeight() const { return composer_height_; }
   int32_t editorScrollPosition() const { return textarea_ ? lv_obj_get_scroll_y(textarea_) : 0; }
   int32_t radioTextEntryVerticalScrollForTest() const {
@@ -336,6 +343,7 @@ class CompanionUi {
   void renderAdvertLocationWaiting();
   void renderAdvertLocationFallback();
   void renderConversation();
+  void renderMessageRaw();
   void renderService();
   void renderCompanionMenu();
   void renderGpsMenu();
@@ -702,6 +710,7 @@ class CompanionUi {
   std::string theme_status_;
   bool composer_focused_ = false;
   bool message_detail_open_ = false;
+  int32_t message_raw_scroll_position_ = 0;
   bool editor_return_to_detail_ = false;
   bool direct_conversation_ = false;
   bool detail_hint_visible_ = false;
