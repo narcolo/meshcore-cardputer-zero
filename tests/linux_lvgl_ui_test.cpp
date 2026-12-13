@@ -203,8 +203,8 @@ static void testChannelMessageScopeResolution() {
     const auto route_result = resolveIncomingChannelScope(
         channels, {packet}, 4, timestamp, text, known);
     assert(route_result.state == ChannelScopeState::Confirmed &&
-           route_result.has_packet_details && route_result.path_len == route.first &&
-           route_result.hop_hashes == route.second && route_result.raw_packet.size() > 0);
+           route_result.has_route && route_result.path_len == route.first &&
+           route_result.hop_hashes == route.second);
   }
   const auto unscoped = makeRxChannelPacket(channel_secret, timestamp, text, 1);
   result = resolveIncomingChannelScope(channels, {unscoped}, 4, timestamp, text, known);
@@ -222,7 +222,7 @@ static void testChannelMessageScopeResolution() {
   // through multiple scoped routes.
   assert(result.state == ChannelScopeState::Confirmed &&
          result.scope == "current-default" && result.matching_rx_frames.size() == 2 &&
-         !result.has_packet_details);
+         !result.has_route);
   result = resolveIncomingChannelScope(channels, {other_scope, scoped}, 4, timestamp, text, known);
   assert(result.state == ChannelScopeState::Confirmed &&
          result.scope == "received-scope" && result.matching_rx_frames.size() == 2);
@@ -6337,38 +6337,53 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> identity(32, 0xaa);
     const std::string text = "Fictional sender: scope sample";
     constexpr uint32_t timestamp = 1800000001;
-    const std::vector<uint8_t> hop_hashes{0x11, 0x22, 0x33, 0x44};
+    const std::vector<uint8_t> hop_hashes{0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+                                           0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc};
     FakeTransport io;
     io.incoming.push_back(makeRxChannelPacket(channel_secret, timestamp, text, 0,
-        scope_key, 0, 0x42, hop_hashes));
+        scope_key, 0, 0x46, hop_hashes));
     io.incoming.push_back({0x83});
-    io.incoming.push_back(channelQueueFrame(0, timestamp, text, 0x42));
+    io.incoming.push_back(channelQueueFrame(0, timestamp, text, 0x46));
     io.incoming.push_back({10});
     CompanionTools client(io);
     CompanionUi ui(client, {{0, "Public", channel_secret}}, state, identity);
+    auto keyHex = [](const std::vector<uint8_t>& key) {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string hex;
+      for (uint8_t byte : key) { hex += digits[byte >> 4]; hex += digits[byte & 0x0f]; }
+      return hex;
+    };
+    std::vector<uint8_t> repeater_a(32, 0xa0), repeater_b(32, 0xb0);
+    std::copy(hop_hashes.begin(), hop_hashes.begin() + 2, repeater_a.begin());
+    std::copy(hop_hashes.begin() + 2, hop_hashes.end(), repeater_b.begin());
+    Contact known_a; known_a.name = "North repeater"; known_a.public_key = keyHex(repeater_a);
+    known_a.type = 2;
+    Contact known_b; known_b.name = "Harbor repeater"; known_b.public_key = keyHex(repeater_b);
+    known_b.type = 2;
+    ui.setContacts({known_a, known_b});
     ui.setKnownFloodScope("received-scope", scope_key);
     ui.pollCompanion(0);
     ui.pollCompanion(0);
     auto messages = ui.messages();
     assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
-           messages[0].path_len == 0x42 && messages[0].has_raw_packet &&
-           messages[0].raw_path_len == 0x42 && messages[0].hop_hashes == hop_hashes);
+           messages[0].path_len == 0x46 && messages[0].has_route &&
+           messages[0].route_path_len == 0x46 && messages[0].hop_hashes == hop_hashes);
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen());
     const size_t selected_message = ui.selectedMessage();
     const size_t message_offset = ui.messageOffset();
-    ui.key(UiKey::ViewRaw);
-    assert(ui.screen() == UiScreen::MessageRaw && !ui.messageDetailOpen());
-    assert(saveSimulatorScreenshot(out + "/message-view-raw-320x170.ppm"));
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRoute && !ui.messageDetailOpen());
+    assert(saveSimulatorScreenshot(out + "/message-view-route-320x170.ppm"));
     ui.key(UiKey::Down);
-    assert(ui.rawMessageScrollPositionForTest() > 0);
+    assert(ui.routeScrollPositionForTest() > 0);
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen() &&
            ui.selectedMessage() == selected_message && ui.messageOffset() == message_offset);
     ui.key(UiKey::Enter);
     assert(ui.messageDetailOpen());
-    ui.key(UiKey::ViewRaw);
-    assert(ui.screen() == UiScreen::MessageRaw && ui.messageDetailOpen());
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRoute && ui.messageDetailOpen());
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::Conversation && ui.messageDetailOpen());
     ui.key(UiKey::Enter); // Enter still opens Reply from the opened-message view.
@@ -6382,15 +6397,40 @@ int main(int argc, char** argv) {
     FakeTransport reopened_io;
     CompanionTools reopened_client(reopened_io);
     CompanionUi reopened(reopened_client, {{0, "Public", channel_secret}}, state, identity);
+    reopened.setContacts({known_a, known_b});
     reopened.key(UiKey::Enter);
     reopened.key(UiKey::Enter);
     messages = reopened.messages();
     assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
-           messages[0].path_len == 0x42 && messages[0].has_raw_packet &&
-           messages[0].raw_path_len == 0x42 && messages[0].hop_hashes == hop_hashes);
-    reopened.key(UiKey::ViewRaw);
-    assert(reopened.screen() == UiScreen::MessageRaw);
-    assert(saveSimulatorScreenshot(out + "/message-view-raw-reopened-320x170.ppm"));
+           messages[0].path_len == 0x46 && messages[0].has_route &&
+           messages[0].route_path_len == 0x46 && messages[0].hop_hashes == hop_hashes);
+    reopened.key(UiKey::ViewRoute);
+    assert(reopened.screen() == UiScreen::MessageRoute);
+    assert(saveSimulatorScreenshot(out + "/message-view-route-reopened-320x170.ppm"));
+  }
+
+  // Messages saved before route capture remain readable and explicitly show
+  // that their route is unavailable rather than borrowing a default route.
+  {
+    const std::string state = out + "/message-route-unavailable";
+    std::filesystem::remove_all(state);
+    const std::vector<uint8_t> channel_secret(16, 0x31);
+    const std::vector<uint8_t> identity(32, 0xaa);
+    ChannelHistoryStore store(state);
+    ChannelHistory history;
+    StoredUiMessage old_message{1800000001, false, "", "Old saved message", 0xff};
+    history.messages.push_back(old_message);
+    std::string error;
+    assert(store.save(identity, 0, "Public",
+        channelSecretFingerprint(channel_secret.data(), channel_secret.size()), history, error));
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public", channel_secret}}, state, identity);
+    ui.key(UiKey::Enter);
+    assert(ui.messages().size() == 1 && !ui.messages()[0].has_route);
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRoute);
+    assert(saveSimulatorScreenshot(out + "/message-view-route-unavailable-320x170.ppm"));
   }
 
   return 0;

@@ -15,16 +15,14 @@ struct StoredUiMessage {
   std::string text;
   uint8_t path_len = 0xff;
   std::string scope;
-  bool has_raw_packet = false;
-  uint8_t raw_path_len = 0xff;
+  bool has_route = false;
+  uint8_t route_path_len = 0xff;
   std::vector<uint8_t> hop_hashes;
-  std::vector<uint8_t> raw_packet;
 };
 
-struct StoredRawPacket {
+struct StoredMessageRoute {
   uint8_t path_len = 0xff;
   std::vector<uint8_t> hop_hashes;
-  std::vector<uint8_t> packet;
 };
 
 struct ChannelHistory {
@@ -50,8 +48,8 @@ struct ChannelHistoryIndex {
   std::map<size_t, std::string> state_overrides;
   uint64_t scope_valid_end = 0;
   std::map<size_t, std::string> scope_overrides;
-  uint64_t raw_valid_end = 0;
-  std::map<size_t, StoredRawPacket> raw_overrides;
+  uint64_t route_valid_end = 0;
+  std::map<size_t, StoredMessageRoute> route_overrides;
 };
 
 // Small, versioned, app-owned atomic snapshot for the first persistent
@@ -90,8 +88,8 @@ class ChannelHistoryStore {
                    const std::string& state, std::string& error) const;
   bool setScope(ChannelHistoryIndex& index, size_t message_index,
                 const std::string& scope, std::string& error) const;
-  bool setRawPacket(ChannelHistoryIndex& index, size_t message_index,
-                    const StoredRawPacket& packet, std::string& error) const;
+  bool setRoute(ChannelHistoryIndex& index, size_t message_index,
+                const StoredMessageRoute& route, std::string& error) const;
   bool setDraft(ChannelHistoryIndex& index, const std::string& draft, std::string& error) const;
   static std::string defaultDirectory();
 

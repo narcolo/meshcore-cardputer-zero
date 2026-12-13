@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <optional>
 
 namespace meshcore_linux {
@@ -34,7 +35,6 @@ struct ParsedChannelPacket {
   std::vector<uint8_t> payload;
   uint8_t path_len = 0xff;
   std::vector<uint8_t> hop_hashes;
-  std::vector<uint8_t> raw_packet;
 };
 
 bool decodeChannelPacket(const std::vector<uint8_t>& raw,
@@ -61,7 +61,6 @@ bool decodeChannelPacket(const std::vector<uint8_t>& raw,
   if (path_bytes > 64 || path_bytes > raw.size() - offset) return false;
   decoded.hop_hashes.assign(raw.begin() + static_cast<std::ptrdiff_t>(offset),
                             raw.begin() + static_cast<std::ptrdiff_t>(offset + path_bytes));
-  decoded.raw_packet = raw;
   offset += path_bytes;
   if (raw.size() - offset < 1 + 2 + kAesBlockSize) return false;
 
@@ -171,6 +170,8 @@ ChannelScopeResolution resolveIncomingChannelScope(
   std::vector<std::vector<uint8_t>> associated_payloads;
   std::vector<ParsedChannelPacket> associated_packets;
   std::vector<size_t> matching_frames;
+  size_t first_matching_frame = std::numeric_limits<size_t>::max();
+  bool same_rf_packet = true;
   for (size_t frame_index = 0; frame_index < rx_log_frames.size(); ++frame_index) {
     const auto& frame = rx_log_frames[frame_index];
     if (frame.size() < 4 || frame[0] != kRxLogData) continue;
@@ -182,6 +183,14 @@ ChannelScopeResolution resolveIncomingChannelScope(
     auto classified = classify(packet, known_scopes);
     associated.push_back(std::move(classified));
     associated_payloads.push_back(packet.payload);
+    if (first_matching_frame == std::numeric_limits<size_t>::max()) {
+      first_matching_frame = frame_index;
+    } else {
+      const auto& first_frame = rx_log_frames[first_matching_frame];
+      same_rf_packet = same_rf_packet && first_frame.size() >= 3 &&
+          first_frame.size() - 3 == raw.size() &&
+          std::equal(raw.begin(), raw.end(), first_frame.begin() + 3);
+    }
     associated_packets.push_back(std::move(packet));
     matching_frames.push_back(frame_index);
   }
@@ -200,15 +209,10 @@ ChannelScopeResolution resolveIncomingChannelScope(
   // the label as unknown rather than choosing an unprovable association.
   ChannelScopeResolution result = associated.back();
   const auto& selected_packet = associated_packets.back();
-  const bool same_raw_packet = std::all_of(associated_packets.begin(), associated_packets.end(),
-      [&](const ParsedChannelPacket& packet) {
-        return packet.raw_packet == selected_packet.raw_packet;
-      });
-  if (same_raw_packet) {
-    result.has_packet_details = true;
+  if (same_rf_packet) {
+    result.has_route = true;
     result.path_len = selected_packet.path_len;
     result.hop_hashes = selected_packet.hop_hashes;
-    result.raw_packet = selected_packet.raw_packet;
   }
   for (size_t i = 0; i + 1 < associated.size(); ++i) {
     if (associated_payloads[i] != associated_payloads.back() &&
