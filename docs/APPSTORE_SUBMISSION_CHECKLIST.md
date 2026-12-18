@@ -9,6 +9,8 @@ Do not submit until the following are checked on the exact final `.deb` and stoc
 ## Package and listing
 
 - [ ] Build `.deb` from a clean commit; verify its SHA-256 and exact package/About/manifest versions.
+- [ ] Immediately before upload, run `packaging/cardputer-zero-deb/verify-store-deb.sh` on the exact absolute `.deb` path selected in Developer Center. Record that path, compressed byte size, and SHA-256 from the verifier output; confirm the selected filename is the same file. Never reuse figures from another build.
+- [ ] Record the unpacked Companion and GUI sizes. Compare compressed package size with the previous release when available; flag unexpected growth for review without applying a fixed size limit.
 - [ ] Run the current Developer Center preliminary checker against that exact file; retain the full output.
 - [ ] Confirm package installs its `meshcore-companion@.service` under `/usr/lib/systemd/system`, runs it as the non-root logged-in user, and contains no `/usr/lib/systemd/user` service or prohibited paths.
 - [ ] Confirm `app-builder.json` schema, title, and permanent `MCZP` code in Developer Center. Record whether the portal accepts or reserves the code.

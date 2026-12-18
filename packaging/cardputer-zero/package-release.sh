@@ -7,6 +7,7 @@ usage() {
 }
 [[ $# == 3 ]] || usage
 ROOT="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+STRIP_ARM64="$ROOT/packaging/cardputer-zero-deb/strip-arm64.sh"
 source "$ROOT/packaging/cardputer-zero-deb/versioning.sh"
 meshcore_load_versions "$ROOT"
 meshcore_check_app_builder_version "$ROOT"
@@ -38,6 +39,7 @@ COMMON="$STAGE/common"
 mkdir -p "$COMMON/bin" "$COMMON/packaging/cardputer-zero" \
   "$COMMON/packaging/systemd/user" "$COMMON/licenses"
 cp "$COMPANION" "$COMMON/bin/companion"
+"$STRIP_ARM64" "$COMMON/bin/companion"
 cp "$ROOT/packaging/cardputer-zero/companion-lifecycle.sh" \
    "$ROOT/packaging/cardputer-zero/release-install.sh" \
    "$COMMON/packaging/cardputer-zero/"
@@ -80,6 +82,7 @@ make_asset() {
   if [[ "$include_gui" == yes ]]; then
     mkdir -p "$stage_dir/platform/linux/app"
     cp "$GUI" "$stage_dir/bin/meshcore-linux-lvgl-app"
+    "$STRIP_ARM64" "$stage_dir/bin/meshcore-linux-lvgl-app"
     cp "$ROOT/platform/linux/app/meshcore.desktop" \
        "$ROOT/platform/linux/app/meshcore-native-linux.png" \
        "$stage_dir/platform/linux/app/"

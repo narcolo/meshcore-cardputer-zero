@@ -301,14 +301,33 @@ packaging/cardputer-zero-deb/build-full-deb.sh \
   release-assets
 ```
 
-The `.deb` and source archive are written to `release-assets/`. The package
-builder checks that both executables are AArch64. Generate the release
-checksum with:
+The `.deb` and source archive are written to `release-assets/`. The release
+packager strips only its staged copies with an AArch64-capable `strip` tool;
+the original build outputs keep their debug symbols. The `.deb` builder then
+checks both packaged executables for AArch64 architecture, absence of
+`.debug_*`/`.zdebug_*` sections, and equality with the binary checksums in the
+manifest. It fails the build if any check fails.
+
+Before a Store upload, verify the exact `.deb` file you intend to select in
+Developer Center. Do not copy size or checksum values from another build or
+filename:
 
 ```sh
-sha256sum release-assets/meshcore-companion_1.19.0.gui0.3.0_arm64.deb \
-  > release-assets/meshcore-companion_1.19.0.gui0.3.0_arm64.deb.sha256
+# Set this to the absolute path of the exact file selected for upload.
+DEB="/absolute/path/to/meshcore-companion_VERSION_arm64.deb"
+DEB="$(realpath "$DEB")"
+packaging/cardputer-zero-deb/verify-store-deb.sh "$DEB"
+sha256sum "$DEB" > "$DEB.sha256"
+stat -c 'Upload file: %n%nCompressed size: %s bytes' "$DEB"
+sha256sum "$DEB"
 ```
+
+The verifier extracts the selected file and checks its package architecture,
+both ELF architectures, stripped sections, and manifest hashes. Quote the
+absolute path, compressed byte size, and SHA-256 printed for that same file
+in the submission record. If a separate CI workflow is added to produce Store
+packages, it must use these same release scripts and run the verifier on the
+exact artifact it uploads.
 
 Run the disposable Full-package fresh-install and upgrade checks with:
 

@@ -15,6 +15,49 @@ trap 'rm -rf "$TMP"' EXIT
 "$ROOT/packaging/cardputer-zero-deb/build-full-deb.sh" "$ARCHIVE" "$TMP/out" >/dev/null
 DEB="$TMP/out/meshcore-companion_${PACKAGE_VERSION}_arm64.deb"
 dpkg-deb --field "$DEB" Package Architecture Version | diff -u - <(printf 'Package: meshcore-companion\nArchitecture: arm64\nVersion: %s\n' "$PACKAGE_VERSION")
+"$ROOT/packaging/cardputer-zero-deb/verify-store-deb.sh" "$DEB" >/dev/null
+# The final-upload verifier must reject a package if either extracted ELF
+# still exposes debug sections, even when the manifest hashes are otherwise
+# internally consistent. Simulate a readelf report from an unstripped ELF.
+REAL_READELF="$(command -v readelf)"
+cat > "$TMP/readelf-with-debug" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+"$MESHCORE_REAL_READELF" "$@"
+if [[ "${1:-}" == -SW ]]; then
+  printf '  [99] .debug_info PROGBITS 00000000 000000 000001 00\n'
+fi
+SH
+chmod 0755 "$TMP/readelf-with-debug"
+if MESHCORE_REAL_READELF="$REAL_READELF" READELF="$TMP/readelf-with-debug" \
+  "$ROOT/packaging/cardputer-zero-deb/verify-store-deb.sh" "$DEB" >"$TMP/unstripped.log" 2>&1; then
+  echo "store verifier accepted a package with a reported .debug_info section" >&2
+  exit 1
+fi
+grep -Fq 'still contains .debug_* or .zdebug_* sections' "$TMP/unstripped.log"
+# Force only the post-build verification of the temporary .deb to fail. The
+# release path must remain absent and its same-filesystem staging directory
+# must be cleaned up instead of publishing an unverified artifact.
+cat > "$TMP/readelf-fail-final-verification" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+"$MESHCORE_REAL_READELF" "$@"
+if [[ "${1:-}" == -SW && "$2" == */meshcore-store-deb.*/root/* ]]; then
+  printf '  [99] .debug_info PROGBITS 00000000 000000 000001 00\n'
+fi
+SH
+chmod 0755 "$TMP/readelf-fail-final-verification"
+FAIL_OUT="$TMP/failed-publication"
+mkdir -p "$FAIL_OUT"
+if MESHCORE_REAL_READELF="$REAL_READELF" READELF="$TMP/readelf-fail-final-verification" \
+  "$ROOT/packaging/cardputer-zero-deb/build-full-deb.sh" "$ARCHIVE" "$FAIL_OUT" \
+  >"$TMP/final-verification-failure.log" 2>&1; then
+  echo "release builder succeeded despite failed final-package verification" >&2
+  exit 1
+fi
+grep -Fq 'still contains .debug_* or .zdebug_* sections' "$TMP/final-verification-failure.log"
+[[ ! -e "$FAIL_OUT/meshcore-companion_${PACKAGE_VERSION}_arm64.deb" ]]
+! find "$FAIL_OUT" -maxdepth 1 -type d -name '.meshcore-deb.*' -print -quit | grep -q .
 contents="$(dpkg-deb --contents "$DEB")"
 grep -q 'usr/share/APPLaunch/applications/meshcore-companion.desktop' <<<"$contents"
 grep -q 'usr/share/APPLaunch/share/images/meshcore-companion.png' <<<"$contents"
@@ -39,6 +82,18 @@ manifest="$STAGE/usr/share/doc/meshcore-companion/RELEASE-MANIFEST.txt"
 [[ "$(sed -n 's/^App version: //p' "$manifest")" == "$RELEASE_TAG" ]]
 [[ "$(sed -n 's/^Debian version: //p' "$manifest")" == "$PACKAGE_VERSION" ]]
 grep -aFq -- "$RELEASE_TAG" "$STAGE/usr/share/APPLaunch/bin/meshcore-companion-gui"
+for binary in "$STAGE/usr/lib/meshcore-companion/companion" \
+  "$STAGE/usr/share/APPLaunch/bin/meshcore-companion-gui"; do
+  readelf -h "$binary" | grep -Eq 'Machine:[[:space:]]+AArch64'
+  if readelf -SW "$binary" | grep -Eq '\.(debug_|zdebug_)'; then
+    echo "packaged release binary still contains debug sections: $binary" >&2
+    exit 1
+  fi
+done
+[[ "$(sha256sum "$STAGE/usr/lib/meshcore-companion/companion" | cut -d' ' -f1)" == \
+  "$(sed -n 's/^Companion SHA-256: //p' "$manifest")" ]]
+[[ "$(sha256sum "$STAGE/usr/share/APPLaunch/bin/meshcore-companion-gui" | cut -d' ' -f1)" == \
+  "$(sed -n 's/^GUI SHA-256: //p' "$manifest")" ]]
 grep -q '^User=%i$' "$STAGE/usr/lib/systemd/system/meshcore-companion@.service"
 grep -q '^WorkingDirectory=/home/%i/meshcore-native-linux-test/real-radio-ble-rxdiag$' "$STAGE/usr/lib/systemd/system/meshcore-companion@.service"
 

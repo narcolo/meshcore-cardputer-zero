@@ -13,6 +13,7 @@ command -v dpkg-deb >/dev/null || { echo "dpkg-deb is required" >&2; exit 1; }
 command -v readelf >/dev/null || { echo "readelf is required" >&2; exit 1; }
 
 ROOT_DIR="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+STRIP_ARM64="$ROOT_DIR/packaging/cardputer-zero-deb/strip-arm64.sh"
 source "$ROOT_DIR/packaging/cardputer-zero-deb/versioning.sh"
 meshcore_load_versions "$ROOT_DIR"
 meshcore_check_app_builder_version "$ROOT_DIR"
@@ -38,6 +39,8 @@ MANIFEST_PACKAGE_VERSION="$(sed -n 's/^Debian version: //p' < <(tar -xOzf "$ARCH
   exit 1
 }
 PACKAGE_VERSION="$MESHCORE_DEBIAN_VERSION"
+MANIFEST_COMPANION_SHA="$(sed -n 's/^Companion SHA-256: //p' < <(tar -xOzf "$ARCHIVE" ./RELEASE-MANIFEST.txt))"
+MANIFEST_GUI_SHA="$(sed -n 's/^GUI SHA-256: //p' < <(tar -xOzf "$ARCHIVE" ./RELEASE-MANIFEST.txt))"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/meshcore-full-deb.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -49,6 +52,15 @@ COMPANION="$SRC/bin/companion"
 GUI="$SRC/bin/meshcore-linux-lvgl-app"
 readelf -h "$COMPANION" | grep -Eq 'Machine:[[:space:]]+AArch64' || { echo "Companion is not AArch64" >&2; exit 1; }
 readelf -h "$GUI" | grep -Eq 'Machine:[[:space:]]+AArch64' || { echo "GUI is not AArch64" >&2; exit 1; }
+"$STRIP_ARM64" --check "$COMPANION" "$GUI"
+[[ -n "$MANIFEST_COMPANION_SHA" && "$(sha256sum "$COMPANION" | cut -d' ' -f1)" == "$MANIFEST_COMPANION_SHA" ]] || {
+  echo "archive Companion binary does not match RELEASE-MANIFEST.txt" >&2
+  exit 1
+}
+[[ -n "$MANIFEST_GUI_SHA" && "$(sha256sum "$GUI" | cut -d' ' -f1)" == "$MANIFEST_GUI_SHA" ]] || {
+  echo "archive GUI binary does not match RELEASE-MANIFEST.txt" >&2
+  exit 1
+}
 grep -aFq -- "$RELEASE_VERSION" "$GUI" || { echo "GUI About screen version is missing from binary" >&2; exit 1; }
 grep -aFq -- "$MESHCORE_GUI_VERSION" "$GUI" || { echo "GUI version is missing from binary" >&2; exit 1; }
 
@@ -62,6 +74,16 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/lib/meshcore-companion/packaging/cardputer-zero
 install -m 0755 "$COMPANION" "$PKG/usr/lib/meshcore-companion/companion"
 install -m 0755 "$SRC/bin/meshcore-linux-lvgl-app" \
   "$PKG/usr/share/APPLaunch/bin/meshcore-companion-gui"
+"$STRIP_ARM64" --check "$PKG/usr/lib/meshcore-companion/companion" \
+  "$PKG/usr/share/APPLaunch/bin/meshcore-companion-gui"
+[[ "$(sha256sum "$PKG/usr/lib/meshcore-companion/companion" | cut -d' ' -f1)" == "$MANIFEST_COMPANION_SHA" ]] || {
+  echo "staged Companion checksum differs from RELEASE-MANIFEST.txt" >&2
+  exit 1
+}
+[[ "$(sha256sum "$PKG/usr/share/APPLaunch/bin/meshcore-companion-gui" | cut -d' ' -f1)" == "$MANIFEST_GUI_SHA" ]] || {
+  echo "staged GUI checksum differs from RELEASE-MANIFEST.txt" >&2
+  exit 1
+}
 install -m 0755 "$ROOT_DIR/packaging/cardputer-zero-deb/companion-user-launch" \
   "$PKG/usr/lib/meshcore-companion/companion-user-launch"
 install -m 0755 "$ROOT_DIR/packaging/cardputer-zero/companion-lifecycle.sh" \
@@ -95,5 +117,14 @@ chmod 0755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/prerm"
 
 mkdir -p "$OUTPUT"
 DEB="$OUTPUT/meshcore-companion_${PACKAGE_VERSION}_arm64.deb"
-dpkg-deb --root-owner-group --build "$PKG" "$DEB"
-sha256sum "$DEB"
+# Build beside the final path so the verified publication is an atomic rename
+# on the same filesystem. A failed build or verification leaves the final path
+# untouched and the temporary directory is removed by the trap.
+PACKAGE_TMP="$(mktemp -d "$OUTPUT/.meshcore-deb.XXXXXX")"
+trap 'rm -rf "$WORK" "$PACKAGE_TMP"' EXIT
+TEMP_DEB="$PACKAGE_TMP/$(basename "$DEB")"
+dpkg-deb --root-owner-group --build "$PKG" "$TEMP_DEB"
+"$ROOT_DIR/packaging/cardputer-zero-deb/verify-store-deb.sh" "$TEMP_DEB"
+mv -f -- "$TEMP_DEB" "$DEB"
+printf 'Final package: %s\nCompressed size: %s bytes\nSHA-256: %s\n' \
+  "$DEB" "$(stat -c '%s' "$DEB")" "$(sha256sum "$DEB" | cut -d' ' -f1)"

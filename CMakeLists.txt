@@ -378,6 +378,8 @@ if(MESHCORE_LINUX_TCP_TESTS)
   enable_testing()
   add_test(NAME cardputer-zero-release-profiles
     COMMAND bash ${MC}/tests/test_cardputer_zero_release_profiles.sh)
+  add_test(NAME cardputer-zero-arm64-strip
+    COMMAND bash ${MC}/tests/test_cardputer_zero_arm64_strip.sh)
   add_test(NAME cardputer-zero-versioning
     COMMAND bash ${MC}/tests/test_cardputer_zero_versioning.sh)
   add_executable(linux-tcp-transport-test
