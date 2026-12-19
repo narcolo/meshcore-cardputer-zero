@@ -4255,7 +4255,10 @@ int main(int argc, char** argv) {
       if (pair.second == &lv_font_emoji_22) {
         assert(lv_font_get_glyph_dsc(&parent_font, &glyph, 0x1F4E1, 0)); // satellite antenna
         assert(glyph.resolved_font == pair.second && glyph.format == LV_FONT_GLYPH_FORMAT_IMAGE);
-        assert(glyph.box_w == 22 && glyph.box_h == 22);
+        assert(glyph.box_w == 14 && glyph.box_h == 14 && glyph.adv_w == 16);
+        const auto* image = static_cast<const lv_image_dsc_t*>(
+            lv_font_get_glyph_bitmap(&glyph, nullptr));
+        assert(image && image->header.w == 14 && image->header.h == 14);
       }
     }
     assert(emojiDisplayText("🇵🇱") == "\xF3\xB0\x86\x91"); // flag glyph codepoint U+F0191
