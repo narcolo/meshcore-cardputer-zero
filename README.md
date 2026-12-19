@@ -74,8 +74,8 @@ when its matching protocol acknowledgement is received.
 - Notifications wake the display, preserve the current view and draft, and show
   `+N` for bursts while keeping the first message as the target. Reconnect
   backfill stays quiet.
-- Increased notification text to 22 px with matching Polish and Cyrillic glyphs
-  and emoji. Earlier GUI versions added per-channel Region selection, View route,
+- Increased notification text to 22 px with matching Polish and Cyrillic glyphs;
+  notifications use the existing 14×14 emoji artwork. Earlier GUI versions added per-channel Region selection, View route,
   saved Region Scope management, and Sym punctuation input.
 
 See [`docs/RELEASE_NOTES_v1.19.0-gui0.3.3.md`](docs/RELEASE_NOTES_v1.19.0-gui0.3.3.md)

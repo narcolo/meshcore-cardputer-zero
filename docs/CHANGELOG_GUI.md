@@ -12,8 +12,8 @@
   asleep and its channel is already open at the newest message: the display now
   wakes and the popup appears. An already-awake view at the newest message still
   suppresses it.
-- Added matching Polish and Cyrillic glyphs and emoji at the larger 22 px
-  notification size.
+- Added matching Polish and Cyrillic glyphs for 22 px notification text. The
+  notification uses the existing 14×14 emoji artwork.
 
 ## 0.3.2 — `v1.19.0-gui0.3.2` local review candidate
 
