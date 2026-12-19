@@ -7,10 +7,7 @@
 - Consecutive arrivals keep the first message preview and target and show `+N`
   for additional messages. Startup and reconnect backfill do not wake the display
   or show a popup.
-- Fixed notification suppression when a live message arrives while the display
-  is asleep with that channel open at its newest message. The screen wakes and
-  the notification appears; an already-awake view at the newest message still
-  suppresses it.
+- New channel messages and DMs can show a full-screen notification. If the display is asleep, a new message wakes it and shows the notification even when that channel is already open. An already-awake view at the newest message still suppresses the popup.
 - Added matching Polish and Cyrillic glyphs for 22 px notification text. The
   notification uses the existing 14×14 emoji artwork.
 

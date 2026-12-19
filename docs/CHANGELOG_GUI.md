@@ -8,10 +8,7 @@
   state.
 - Consecutive arrivals keep the first notification target and preview, with a
   `+N` count for additional messages. Startup and reconnect backfill remain quiet.
-- Fixed notification suppression when a message arrives while the display is
-  asleep and its channel is already open at the newest message: the display now
-  wakes and the popup appears. An already-awake view at the newest message still
-  suppresses it.
+- New channel messages and DMs can show a full-screen notification. If the display is asleep, a new message wakes it and shows the notification even when that channel is already open. An already-awake view at the newest message still suppresses the popup.
 - Added matching Polish and Cyrillic glyphs for 22 px notification text. The
   notification uses the existing 14×14 emoji artwork.
 

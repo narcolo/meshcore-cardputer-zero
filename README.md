@@ -69,11 +69,8 @@ when its matching protocol acknowledgement is received.
 
 ### What's new in GUI 0.3.3
 
-- Added full-screen notifications for live channel messages and DMs. Enter opens
-  the exact message, Esc closes the popup, and it expires after 10 seconds.
-- Notifications wake the display, preserve the current view and draft, and show
-  `+N` for bursts while keeping the first message as the target. Reconnect
-  backfill stays quiet.
+- New channel messages and DMs can show a full-screen notification. If the display is asleep, a new message wakes it and shows the notification even when that channel is already open.
+- Enter opens the exact message, Esc closes the popup, and it expires after 10 seconds. Notifications preserve the current view and draft, show `+N` for bursts while keeping the first message as the target, and stay quiet during reconnect backfill.
 - Increased notification text to 22 px with matching Polish and Cyrillic glyphs;
   notifications use the existing 14×14 emoji artwork. Earlier GUI versions added per-channel Region selection, View route,
   saved Region Scope management, and Sym punctuation input.
