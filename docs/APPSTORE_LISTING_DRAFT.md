@@ -1,4 +1,4 @@
-# App Store listing draft — v1.19.0-gui0.3.0 review
+# App Store listing draft — v1.19.0-gui0.3.3 review
 
 **Title:** MeshCore for M5 CardputerZero
 
@@ -12,8 +12,8 @@
 
 **Source repository:** https://github.com/narcolo/meshcore-cardputer-zero
 
-**Candidate versions:** Debian/AppBuilder `1.19.0.gui0.3.0`; About
-`v1.19.0-gui0.3.0`; GUI `0.3.0`; upstream Companion `1.19.0`.
+**Candidate versions:** Debian/AppBuilder `1.19.0.gui0.3.3`; About
+`v1.19.0-gui0.3.3`; GUI `0.3.3`; upstream Companion `1.19.0`.
 
 **Review status:** Local candidate only. Developer Center validation and exact
 package acceptance remain pending. The current listing form has no dedicated
@@ -45,13 +45,16 @@ Tools → GPS contains GNSS Status and Share my position. Flood Advert and
 Zero-hop Advert can include one current GPS fix after explicit confirmation.
 Coordinates are not added to ordinary messages or Adverts automatically.
 
-### What's new in GUI 0.3.0
+### What's new in GUI 0.3.3
 
-- Manage saved Region Scopes and the outgoing Flood default from Setup.
-- Opened channel messages can show known hop count, path-hash width, and Flood
-  scope; ambiguous or unavailable scope data is omitted.
-- Fixed blue Sym punctuation input on the built-in Cardputer Zero keyboard,
-  including `-`, `+`, and `?` in message drafts and manual region names.
+- New incoming messages show a full-screen preview. It wakes the display, opens
+  the exact message with Enter, or closes with Esc, and dismisses after 10 seconds.
+- A burst keeps the first preview and shows how many additional messages arrived;
+  reconnect backfill does not create notifications.
+- Larger 22 px notification text includes matching Polish and Cyrillic letters
+  and emoji.
+- Earlier GUI updates added per-channel outgoing Region selection, View route,
+  saved Region Scope management, and built-in Sym punctuation input.
 
 **Hardware required:** M5 CardputerZero running Linux/ARM64, CAP LoRa-1262,
 and a suitable LoRa antenna. Radio settings must match the intended mesh
@@ -79,10 +82,7 @@ nawet bez otwierania lokalnego interfejsu AppLaunch. Usługa MeshCore Companion
 działa w tle także po zamknięciu GUI. Przy włączonym Autostarcie Companion
 uruchamia się po starcie systemu; GUI nie uruchamia się automatycznie.
 
-GUI 0.3.0 dodaje zarządzanie zapisanymi zakresami Region Scope i domyślnym
-zakresem Flood, pokazuje znane dane trasy w widoku otwartej wiadomości oraz
-naprawia interpunkcję niebieskiej warstwy Sym wbudowanej klawiatury Cardputer
-Zero. Wymagany sprzęt: M5 CardputerZero, CAP LoRa-1262 i antena LoRa.
+GUI 0.3.3 dodaje pełnoekranowe powiadomienia o nowych wiadomościach. Powiadomienie wybudza ekran, otwiera wskazaną wiadomość klawiszem Enter lub zamyka się klawiszem Esc i znika po 10 sekundach. Kolejne wiadomości w serii są oznaczane jako +N, a synchronizacja po ponownym połączeniu nie wyświetla powiadomień. Większy tekst obsługuje polskie i cyrylickie znaki oraz emoji. Wcześniejsze wersje GUI dodały wybór regionu dla kanału, View route, zarządzanie Region Scope i interpunkcję Sym. Wymagany sprzęt: M5 CardputerZero, CAP LoRa-1262 i antena LoRa.
 
 ## Screenshots
 

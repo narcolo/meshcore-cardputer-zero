@@ -5,8 +5,8 @@
 extern const uint16_t lv_emoji_count;
 extern const uint32_t lv_emoji_cps[];
 extern const lv_image_dsc_t lv_emoji_img[];
+extern const lv_image_dsc_t lv_emoji_img_22[];
 
-#define EMOJI_PX 14
 #define FLAG_BASE 0xF0000u
 
 static bool zero_width(uint32_t u)
@@ -15,14 +15,14 @@ static bool zero_width(uint32_t u)
            (u >= 0x1F3FB && u <= 0x1F3FF) || (u >= 0xE0020 && u <= 0xE007F);
 }
 
-static int find_glyph(uint32_t u)
+static int find_glyph(uint32_t u, const uint32_t *cps, uint16_t count)
 {
-    if (lv_emoji_count == 0 || u < lv_emoji_cps[0] || u > lv_emoji_cps[lv_emoji_count - 1]) return -1;
-    int lo = 0, hi = (int)lv_emoji_count - 1;
+    if (count == 0 || u < cps[0] || u > cps[count - 1]) return -1;
+    int lo = 0, hi = (int)count - 1;
     while (lo <= hi) {
         const int mid = lo + (hi - lo) / 2;
-        if (lv_emoji_cps[mid] < u) lo = mid + 1;
-        else if (lv_emoji_cps[mid] > u) hi = mid - 1;
+        if (cps[mid] < u) lo = mid + 1;
+        else if (cps[mid] > u) hi = mid - 1;
         else return mid;
     }
     return -1;
@@ -30,7 +30,7 @@ static int find_glyph(uint32_t u)
 
 bool lv_font_emoji_has_codepoint(uint32_t codepoint)
 {
-    return find_glyph(codepoint) >= 0;
+    return find_glyph(codepoint, lv_emoji_cps, lv_emoji_count) >= 0;
 }
 
 static bool emoji_get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *g,
@@ -39,20 +39,29 @@ static bool emoji_get_glyph_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *g,
     LV_UNUSED(next);
     g->is_placeholder = 0;
     g->ofs_x = 0;
+    const uint8_t px = (uint8_t)(intptr_t)font->user_data;
+    const bool large = px == 22;
+    const uint32_t *cps = lv_emoji_cps;
+    uint16_t count = lv_emoji_count;
+    const lv_image_dsc_t *images = lv_emoji_img;
+    if (large) {
+        images = lv_emoji_img_22;
+    }
     if (zero_width(u)) {
         g->adv_w = g->box_w = g->box_h = 0;
         g->ofs_y = 0;
         g->format = LV_FONT_GLYPH_FORMAT_NONE;
         return true;
     }
-    const int i = find_glyph(u);
+    const int i = find_glyph(u, cps, count);
     if (i < 0) return false;
-    g->adv_w = EMOJI_PX + 2;
-    g->box_w = g->box_h = EMOJI_PX;
+    g->adv_w = px + 2;
+    g->box_w = g->box_h = px;
     g->ofs_x = 1;
-    g->ofs_y = (int16_t)(intptr_t)font->user_data;
+    g->ofs_y = (int16_t)((font->line_height - font->base_line) - px -
+                          (font->line_height - px) / 2);
     g->format = LV_FONT_GLYPH_FORMAT_IMAGE;
-    g->gid.src = &lv_emoji_img[i];
+    g->gid.src = &images[i];
     return true;
 }
 
@@ -62,15 +71,16 @@ static const void *emoji_get_bitmap(lv_font_glyph_dsc_t *g, lv_draw_buf_t *buf)
     return g->gid.src;
 }
 
-#define EMOJI_FONT(name, lh, bl) \
+#define EMOJI_FONT(name, px, lh, bl) \
     const lv_font_t name = { \
         .get_glyph_dsc = emoji_get_glyph_dsc, \
         .get_glyph_bitmap = emoji_get_bitmap, \
         .line_height = (lh), .base_line = (bl), \
-        .user_data = (void *)(intptr_t)(((lh) - (bl)) - EMOJI_PX - ((lh) - EMOJI_PX) / 2), \
+        .user_data = (void *)(intptr_t)(px), \
     }
 
-EMOJI_FONT(lv_font_emoji_10, 11, 2);
-EMOJI_FONT(lv_font_emoji_12, 15, 3);
-EMOJI_FONT(lv_font_emoji_14, 17, 3);
-EMOJI_FONT(lv_font_emoji_16, 18, 3);
+EMOJI_FONT(lv_font_emoji_10, 14, 11, 2);
+EMOJI_FONT(lv_font_emoji_12, 14, 15, 3);
+EMOJI_FONT(lv_font_emoji_14, 14, 17, 3);
+EMOJI_FONT(lv_font_emoji_16, 14, 18, 3);
+EMOJI_FONT(lv_font_emoji_22, 22, 24, 4);

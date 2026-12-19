@@ -659,6 +659,42 @@ int main() {
     assert(error.find("error code 2") != std::string::npos);
   }
 
+  // Channel sends configure the current connection's scope first. Default
+  // sends use the same command with an empty key to clear an older override.
+  {
+    FakeTransport io; CompanionTools app(io); std::string error;
+    std::vector<uint8_t> region_key(16);
+    for (size_t i = 0; i < region_key.size(); ++i) region_key[i] = static_cast<uint8_t>(i + 1);
+    io.incoming.push_back({0});
+    assert(app.setFloodScopeOverride(region_key, false, error));
+    assert(io.outgoing.size() == 1 && io.outgoing[0][0] == 54 && io.outgoing[0][1] == 0);
+    assert(std::equal(region_key.begin(), region_key.end(), io.outgoing[0].begin() + 2));
+    io.incoming.push_back({0});
+    assert(app.sendChannelMessage(2, "scoped", 0x01020304, error));
+    assert(io.outgoing.size() == 2 && io.outgoing[1][0] == 3 && io.outgoing[1][2] == 2);
+
+    io.incoming.push_back({0});
+    assert(app.setFloodScopeOverride({}, false, error));
+    assert(io.outgoing.size() == 3 && io.outgoing[2] == std::vector<uint8_t>({54, 0}));
+
+    io.incoming.push_back({0});
+    assert(app.setFloodScopeOverride({}, true, error));
+    assert(io.outgoing.size() == 4 && io.outgoing[3] == std::vector<uint8_t>({54, 1}));
+
+    error.clear();
+    assert(!app.setFloodScopeOverride(std::vector<uint8_t>(15, 0), false, error));
+    assert(io.outgoing.size() == 4);
+  }
+
+  // A failed command 54 is surfaced before a channel send is attempted.
+  {
+    FakeTransport io; CompanionTools app(io); std::string error;
+    io.incoming.push_back({1, 3});
+    assert(!app.setFloodScopeOverride(std::vector<uint8_t>(16, 0x55), false, error));
+    assert(io.outgoing.size() == 1 && io.outgoing[0][0] == 54);
+    assert(error.find("error code 3") != std::string::npos);
+  }
+
   // PUSH_CODE_MSG_WAITING is decoded as a queue tickle. The v3 channel queue
   // response carries SNR, channel index, path, text type, timestamp and text.
   {

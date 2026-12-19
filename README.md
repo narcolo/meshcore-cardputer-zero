@@ -6,9 +6,9 @@ mobile app: send and receive LoRa messages from your phone even if you never
 open the local AppLaunch interface. The optional keyboard-first LVGL GUI runs
 on Debian Linux/ARM64 with the M5Stack CAP LoRa-1262 and fits the 320×170 display.
 
-This checkout prepares the `1.19.0-gui0.3.0` App Store candidate. Its package and listing
-are not published yet; the links below are the release destinations to use
-after approval and publication.
+This release candidate pairs upstream MeshCore Companion 1.19.0 with GUI 0.3.3.
+The package and listing are prepared for App Store review; publication status is
+shown in the release channel where the package is obtained.
 
 This is a native Linux adaptation of the official Companion, not a separate
 mesh implementation. The Companion owns one `MyMesh` instance, identity,
@@ -31,7 +31,7 @@ editor in English and Polish: [`docs/screenshots/store-v0.7/`](docs/screenshots/
 
 ## Release
 
-The **`v1.19.0-gui0.3.0`** AppStore candidate is based on official MeshCore
+The **`v1.19.0-gui0.3.3`** App Store candidate is based on official MeshCore
 Companion **v1.19.0**, upstream tag
 [`companion-v1.19.0`](https://github.com/meshcore-dev/MeshCore/tree/companion-v1.19.0),
 commit [`a2921870ce519bc05db29e1a8aa6d717ba19624c`](https://github.com/meshcore-dev/MeshCore/commit/a2921870ce519bc05db29e1a8aa6d717ba19624c).
@@ -67,17 +67,19 @@ Channel send acceptance means that the local Companion accepted the command;
 it does not prove radio delivery. A direct message is marked Delivered only
 when its matching protocol acknowledgement is received.
 
-### What's new in GUI 0.3.0
+### What's new in GUI 0.3.3
 
-- Added **Setup → Radio setup → Region Scope** to discover, add, remove, and
-  choose the outgoing Flood scope.
-- Opened channel messages can show known hop count, path-hash width, and a
-  uniquely matched Flood scope. Unknown or ambiguous scope data remains blank.
-- Fixed blue Sym punctuation input in message drafts and manual Region Scope
-  entry, including `-`, `+`, and `?`.
+- Added full-screen notifications for live channel messages and DMs. Enter opens
+  the exact message, Esc closes the popup, and it expires after 10 seconds.
+- Notifications wake the display, preserve the current view and draft, and show
+  `+N` for bursts while keeping the first message as the target. Reconnect
+  backfill stays quiet.
+- Increased notification text to 22 px with matching Polish and Cyrillic glyphs
+  and emoji. Earlier GUI versions added per-channel Region selection, View route,
+  saved Region Scope management, and Sym punctuation input.
 
-See [`docs/RELEASE_NOTES_v1.19.0-gui0.3.0.md`](docs/RELEASE_NOTES_v1.19.0-gui0.3.0.md)
-for the review-candidate release notes.
+See [`docs/RELEASE_NOTES_v1.19.0-gui0.3.3.md`](docs/RELEASE_NOTES_v1.19.0-gui0.3.3.md)
+for the release notes.
 
 - **Setup → Radio setup** opens **Wizard**, **Radio profile**, **Path hash
   length**, and **Region Scope**. The wizard reviews all proposed values before
@@ -92,7 +94,7 @@ for the review-candidate release notes.
   saved Advert location policy.
 - Setup groups service controls under **Companion**. The first row toggles
   **Start now** / **Stop now**; the second controls **Start on boot**.
-- About reports Companion `1.19.0` and GUI `0.3.0` separately. GUI versioning rules are documented in
+- About reports Companion `1.19.0` and GUI `0.3.3` separately. GUI versioning rules are documented in
   [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md); the feature list is in
   [`docs/CHANGELOG_GUI.md`](docs/CHANGELOG_GUI.md).
 
@@ -127,14 +129,14 @@ the GUI.
 ### Manual .deb installation
 
 After the release is published, download the Full ARM64 package from the
-[`v1.19.0-gui0.3.0` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.0):
+[`v1.19.0-gui0.3.3` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.3):
 
-`meshcore-companion_1.19.0.gui0.3.0_arm64.deb`
+`meshcore-companion_1.19.0.gui0.3.3_arm64.deb`
 
 Save it in `~/Downloads` and install it on the Cardputer Zero:
 
 ```sh
-sudo apt install "$HOME/Downloads/meshcore-companion_1.19.0.gui0.3.0_arm64.deb"
+sudo apt install "$HOME/Downloads/meshcore-companion_1.19.0.gui0.3.3_arm64.deb"
 ```
 
 After installation, open **MeshCore** from **AppLaunch**. The release includes
@@ -251,7 +253,7 @@ Clone the project repository and check out the combined upstream/GUI release tag
 ```sh
 git clone https://github.com/narcolo/meshcore-cardputer-zero.git meshcore-cardputer-zero
 cd meshcore-cardputer-zero
-git checkout v1.19.0-gui0.3.0
+git checkout v1.19.0-gui0.3.3
 ```
 
 Run the host SimRadio and LVGL tests:
@@ -297,7 +299,7 @@ packaging/cardputer-zero/package-release.sh \
   build-release-arm64/meshcore-native-linux-companion-real-radio \
   build-release-arm64/meshcore-linux-lvgl-app release-assets
 packaging/cardputer-zero-deb/build-full-deb.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.0-full-linux-aarch64.tar.gz \
+  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz \
   release-assets
 ```
 
@@ -333,7 +335,7 @@ Run the disposable Full-package fresh-install and upgrade checks with:
 
 ```sh
 bash tests/test_cardputer_zero_deb_package.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.0-full-linux-aarch64.tar.gz
+  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz
 ```
 
 The archive and Debian package are generated from the checked-out source and
@@ -345,7 +347,7 @@ The upstream Companion version, independent GUI version, and optional Debian
 package revision are tracked separately in `packaging/cardputer-zero-deb/`
 and `platform/linux/app/gui-version`. CMake and the packaging scripts derive
 the tag and package version from those inputs. About shows Companion `1.19.0`
-and GUI `0.3.0`. See [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md).
+and GUI `0.3.3`. See [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md).
 
 ## Updating to a newer upstream release
 

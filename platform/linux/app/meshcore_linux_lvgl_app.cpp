@@ -94,7 +94,9 @@ int main(int argc, char** argv) {
   ui.setDisplaySleepTimeout(display_sleep.timeoutSeconds());
   if (display_sleep_ready)
     ui.setIncomingMessageActivityCallback([&display_sleep](const char*) {
+      const bool was_asleep = display_sleep.sleeping();
       display_sleep.activity();
+      return was_asleep;
     });
   if (contacts_loaded) ui.setContacts(std::move(contacts));
   if (!connected) ui.setConnectionError(error);

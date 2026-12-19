@@ -337,6 +337,7 @@ if(MESHCORE_LINUX_LVGL)
     ${MC}/platform/linux/app/AppVersion.cpp
     ${MC}/platform/linux/app/CompanionTools.cpp
     ${MC}/platform/linux/app/ChannelHistoryStore.cpp
+    ${MC}/platform/linux/app/ChannelRegionStore.cpp
     ${MC}/platform/linux/app/ChannelMessageScope.cpp
     ${MC}/platform/linux/app/DirectMessageHistoryStore.cpp
     ${MC}/platform/linux/app/RepeaterLoginStore.cpp
@@ -491,6 +492,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
       ${MC}/platform/linux/app/AppVersion.cpp
       ${MC}/platform/linux/app/CompanionTools.cpp
       ${MC}/platform/linux/app/ChannelHistoryStore.cpp
+      ${MC}/platform/linux/app/ChannelRegionStore.cpp
       ${MC}/platform/linux/app/ChannelMessageScope.cpp
       ${MC}/platform/linux/app/DirectMessageHistoryStore.cpp
       ${MC}/platform/linux/app/RepeaterLoginStore.cpp
@@ -530,6 +532,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
         ${MC}/platform/linux/app/AppVersion.cpp
         ${MC}/platform/linux/app/CompanionTools.cpp
         ${MC}/platform/linux/app/ChannelHistoryStore.cpp
+        ${MC}/platform/linux/app/ChannelRegionStore.cpp
         ${MC}/platform/linux/app/DirectMessageHistoryStore.cpp
         ${MC}/platform/linux/app/RepeaterLoginStore.cpp
         ${MC}/platform/linux/app/DisplaySleepControl.cpp

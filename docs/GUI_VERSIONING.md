@@ -17,11 +17,11 @@ The upstream Companion and the CardputerZero GUI have separate versions:
 | Identifier | Derived format | Current candidate |
 |---|---|---|
 | Upstream Companion | `MAJOR.MINOR.PATCH` | `1.19.0` |
-| GUI | `MAJOR.MINOR.PATCH` | `0.3.0` |
-| Git tag / About app version | `v<upstream>-gui<gui>[-pkgN]` | `v1.19.0-gui0.3.0` |
-| GitHub release title | `MeshCore <upstream> · GUI <gui>` | `MeshCore 1.19.0 · GUI 0.3.0` |
-| Debian / AppBuilder version | `<upstream>.gui<gui>[-revision]` | `1.19.0.gui0.3.0` |
-| Full package filename | `meshcore-companion_<Debian version>_arm64.deb` | `meshcore-companion_1.19.0.gui0.3.0_arm64.deb` |
+| GUI | `MAJOR.MINOR.PATCH` | `0.3.3` |
+| Git tag / About app version | `v<upstream>-gui<gui>[-pkgN]` | `v1.19.0-gui0.3.3` |
+| GitHub release title | `MeshCore <upstream> · GUI <gui>` | `MeshCore 1.19.0 · GUI 0.3.3` |
+| Debian / AppBuilder version | `<upstream>.gui<gui>[-revision]` | `1.19.0.gui0.3.3` |
+| Full package filename | `meshcore-companion_<Debian version>_arm64.deb` | `meshcore-companion_1.19.0.gui0.3.3_arm64.deb` |
 
 The package ID remains `meshcore-companion`; the AppStore share code remains
 `MCZP`. This does not change application identity, install paths, or service
@@ -46,9 +46,10 @@ configuration. Historical tags and published versions are immutable.
 - Bump GUI once per release; it stays independent from Debian and upstream
   versions.
 
-The current candidate is Companion `1.19.0`, GUI `0.3.0`, Debian
-`1.19.0.gui0.3.0`, package revision `0`. It supersedes the published Debian
-version `1.19.0.gui0.2.1` according to `dpkg --compare-versions`.
+The current local candidate is Companion `1.19.0`, GUI `0.3.3`, Debian
+`1.19.0.gui0.3.3`, package revision `0`. It is intended to supersede the
+previous Debian version `1.19.0.gui0.3.2.1`; confirm ordering with
+`dpkg --compare-versions` as part of package validation.
 
 ## Build and update workflow
 

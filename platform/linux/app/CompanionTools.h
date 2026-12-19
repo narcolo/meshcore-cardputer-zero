@@ -205,6 +205,11 @@ class CompanionTools {
   bool sendChannelMessage(uint8_t channel_index, const std::string& text,
                           uint32_t timestamp, std::string& error,
                           int timeout_ms = 5000);
+  // CMD_SET_FLOOD_SCOPE_KEY (54). An empty key resets the per-connection
+  // override to the saved Companion default; force_unscoped selects mode 1.
+  bool setFloodScopeOverride(const std::vector<uint8_t>& scope_key,
+                             bool force_unscoped, std::string& error,
+                             int timeout_ms = 2500);
   // Official CMD_SEND_SELF_ADVERT. The optional mode byte selects zero-hop
   // (0) or Flood (1); success means Companion accepted the request.
   bool sendSelfAdvert(bool flood, std::string& error, int timeout_ms = 2500);

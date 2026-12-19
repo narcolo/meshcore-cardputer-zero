@@ -1,5 +1,37 @@
 # CardputerZero GUI changelog
 
+## 0.3.3 — `v1.19.0-gui0.3.3` release candidate
+
+- Added full-screen incoming-message notifications for live channel messages and
+  DMs. A notification wakes the display, opens the exact stored message with
+  Enter, closes with Esc, and expires after 10 seconds without changing unread
+  state.
+- Consecutive arrivals keep the first notification target and preview, with a
+  `+N` count for additional messages. Startup and reconnect backfill remain quiet.
+- Fixed notification suppression when a message arrives while the display is
+  asleep and its channel is already open at the newest message: the display now
+  wakes and the popup appears. An already-awake view at the newest message still
+  suppresses it.
+- Added matching Polish and Cyrillic glyphs and emoji at the larger 22 px
+  notification size.
+
+## 0.3.2 — `v1.19.0-gui0.3.2` local review candidate
+
+- Added **View route** from the channel message list and opened-message view,
+  showing saved route metadata and known repeater names.
+- Added a per-channel outgoing Region selection in Channel settings. A channel
+  can use the live global default or an explicit saved region; replies use the
+  same send path. The selection is saved by channel identity.
+- The candidate was tested on Cardputer Zero with the phone disconnected from
+  BLE. Concurrent BLE scope changes were not tested; this GUI-only candidate
+  does not include the separate Linux Companion bridge work.
+
+## 0.3.1 — `v1.19.0-gui0.3.1` local review candidate
+
+- Added **View route** from the channel message list and opened-message view,
+  showing saved route metadata and known repeater names without saving raw RF
+  packet bytes.
+
 ## 0.3.0 — `v1.19.0-gui0.3.0` review candidate
 
 - Added **Setup → Radio setup → Region Scope** to manage saved regions. Discover
@@ -51,5 +83,5 @@ Since GUI 0.1.0 / the published `.6` release:
 - About now displays the upstream Companion version, CardputerZero release,
   and independent GUI version.
 
-This changelog describes GUI changes. GUI `0.3.0` is currently a local review
-candidate; exact-package Store validation and device acceptance remain pending.
+This changelog describes GUI changes. The GUI `0.3.3` release candidate pairs
+with Companion `1.19.0`; exact-package validation remains pending.

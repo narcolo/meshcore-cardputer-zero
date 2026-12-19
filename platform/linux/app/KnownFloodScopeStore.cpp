@@ -48,6 +48,11 @@ bool valid(const KnownFloodScope& scope) {
   return !scope.name.empty() && scope.name.size() <= 30 &&
       scope.name.find('\0') == std::string::npos && scope.key.size() == 16;
 }
+
+std::string canonicalName(std::string name) {
+  if (!name.empty() && name.front() == '#') name.erase(name.begin());
+  return name;
+}
 }  // namespace
 
 KnownFloodScopeStore::KnownFloodScopeStore(std::string path)
@@ -91,7 +96,7 @@ std::vector<KnownFloodScope> KnownFloodScopeStore::load(std::string& error) cons
       return {};
     }
     KnownFloodScope scope;
-    scope.name = std::move(name);
+    scope.name = canonicalName(std::move(name));
     scope.key.reserve(16);
     for (size_t i = 0; i < 32; i += 2)
       scope.key.push_back(static_cast<uint8_t>((hexValue(key_hex[i]) << 4) | hexValue(key_hex[i + 1])));
@@ -99,17 +104,18 @@ std::vector<KnownFloodScope> KnownFloodScopeStore::load(std::string& error) cons
       error = "invalid known Flood scope value";
       return {};
     }
-    for (auto& previous : result) {
-      if (previous.name == scope.name) {
-        if (previous.key != scope.key) {
-          error = "duplicate known Flood scope has conflicting keys";
-          return {};
-        }
-        scope.name.clear();
-        break;
-      }
+    const auto same_key = std::find_if(result.begin(), result.end(), [&](const KnownFloodScope& previous) {
+      return previous.key == scope.key;
+    });
+    if (same_key != result.end()) continue; // Old `#name` and `name` aliases are one region.
+    const auto same_name = std::find_if(result.begin(), result.end(), [&](const KnownFloodScope& previous) {
+      return previous.name == scope.name;
+    });
+    if (same_name != result.end()) {
+      error = "duplicate known Flood scope has conflicting keys";
+      return {};
     }
-    if (!scope.name.empty()) result.push_back(std::move(scope));
+    result.push_back(std::move(scope));
   }
   if (!input.eof()) {
     error = "could not read known Flood scope file";
@@ -125,12 +131,14 @@ bool KnownFloodScopeStore::save(const std::vector<KnownFloodScope>& scopes,
   std::vector<KnownFloodScope> unique;
   unique.reserve(scopes.size());
   for (const auto& scope : scopes) {
-    if (!valid(scope)) { error = "invalid known Flood scope"; return false; }
+    KnownFloodScope normalized = scope;
+    normalized.name = canonicalName(std::move(normalized.name));
+    if (!valid(normalized)) { error = "invalid known Flood scope"; return false; }
     auto found = std::find_if(unique.begin(), unique.end(), [&](const KnownFloodScope& item) {
-      return item.name == scope.name;
+      return item.key == normalized.key || item.name == normalized.name;
     });
-    if (found == unique.end()) unique.push_back(scope);
-    else if (found->key != scope.key) {
+    if (found == unique.end()) unique.push_back(std::move(normalized));
+    else if (found->key != normalized.key) {
       error = "duplicate known Flood scope has conflicting keys";
       return false;
     }

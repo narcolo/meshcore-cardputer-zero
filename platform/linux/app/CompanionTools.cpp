@@ -28,6 +28,7 @@ constexpr uint8_t kCmdAppStart = 1, kCmdDeviceQuery = 22;
 constexpr uint8_t kCmdSyncNextMessage = 10, kCmdSendChannelText = 3,
                   kCmdGetChannel = 31, kCmdSetChannel = 32;
 constexpr uint8_t kCmdSendSelfAdvert = 7;
+constexpr uint8_t kCmdSetFloodScopeKey = 54;
 constexpr uint8_t kSelfAdvertLocationExtension = 0x4c;
 constexpr uint8_t kCmdRunCliCommand = 66;
 constexpr uint8_t kRespError = 1, kRespContactsStart = 2, kRespContact = 3;
@@ -621,6 +622,22 @@ bool CompanionTools::sendChannelMessage(uint8_t channel_index, const std::string
   std::vector<uint8_t> command{kCmdSendChannelText, 0, channel_index};
   appendU32(command, timestamp);
   command.insert(command.end(), text.begin(), text.end());
+  if (!sendCommand(command, error)) return false;
+  std::vector<uint8_t> response;
+  return waitResponse(0, response, timeout_ms, error);
+}
+
+bool CompanionTools::setFloodScopeOverride(const std::vector<uint8_t>& scope_key,
+                                           bool force_unscoped,
+                                           std::string& error, int timeout_ms) {
+  if ((!force_unscoped && !scope_key.empty() && scope_key.size() != 16) ||
+      (force_unscoped && !scope_key.empty())) {
+    error = "invalid flood scope key";
+    return false;
+  }
+  std::vector<uint8_t> command{kCmdSetFloodScopeKey,
+                               static_cast<uint8_t>(force_unscoped ? 1 : 0)};
+  if (!force_unscoped) command.insert(command.end(), scope_key.begin(), scope_key.end());
   if (!sendCommand(command, error)) return false;
   std::vector<uint8_t> response;
   return waitResponse(0, response, timeout_ms, error);

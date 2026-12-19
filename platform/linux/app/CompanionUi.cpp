@@ -26,6 +26,8 @@
 #include <string_view>
 #include <sstream>
 
+extern "C" const lv_font_t lv_font_polish_22;
+
 namespace meshcore_linux {
 
 std::string sharePositionDestinationLabel(const SharePositionDestination& destination) {
@@ -50,6 +52,18 @@ constexpr size_t kReadingMessageRows = 4;
 constexpr size_t kComposerMessageRows = 4;
 constexpr size_t kMessageRowHeight = 26;
 constexpr size_t kMaxRepeaterDiscoveryResults = 64;
+const lv_font_t* incomingNotificationFont() {
+  // Match the primary Montserrat Medium 22 px face for Polish glyphs too.
+  static const lv_font_t font = [] {
+    lv_font_t copy = lv_font_montserrat_22;
+    copy.fallback = &lv_font_polish_22;
+    return copy;
+  }();
+  return &font;
+}
+std::string displayRegionName(const std::string& name) {
+  return !name.empty() && name.front() == '#' ? name.substr(1) : name;
+}
 bool cardputerZeroSymbol(int code, char& symbol) {
   // The built-in TCA8418 keyboard's blue Sym layer emits dedicated Linux
   // keycodes. These intentionally differ from the normal key/Shift mapping.
@@ -491,7 +505,7 @@ std::string messageRouteMetadata(uint32_t timestamp, uint8_t path_len, UiLanguag
         ? "message.hash_byte_one" : "message.hash_bytes";
     result += " · " + uiFormat(language, width_key, {{"count", std::to_string(width)}});
   }
-  if (!scope.empty()) result += " · " + scope;
+  if (!scope.empty()) result += " · " + displayRegionName(scope);
   return result;
 }
 
@@ -616,6 +630,8 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
       history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       direct_history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       repeater_login_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
+      channel_region_store_((state_directory.empty() ? ChannelHistoryStore::defaultDirectory()
+                                                      : state_directory) + "/channel-regions"),
       known_scope_store_(std::move(known_scope_store_path)),
       channels_(std::move(channels)) {
   const std::string state_directory_resolved = state_directory.empty()
@@ -628,6 +644,9 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
   language_selection_ = uiLanguageIndex(language_);
   theme_ = theme_store_.load();
   known_flood_scopes_ = known_scope_store_.load(scope_settings_error_);
+  std::string channel_region_error;
+  channel_region_preferences_ = channel_region_store_.load(channel_region_error);
+  channel_region_store_error_ = channel_region_error;
   theme_selection_ = theme_ == UiTheme::Dusk ? 1 : theme_ == UiTheme::Paper ? 2 : 0;
   applyPalette(theme_);
   setCompanionPublicKey(companion_public_key);
@@ -995,16 +1014,150 @@ void CompanionUi::updateStatusHeader(bool companion_ready) {
   }
 }
 
+std::string CompanionUi::channelRegionIdentity(const Channel& channel) const {
+  if (companion_public_key_.size() != 32 || channel.secret.size() != 16) return {};
+  const auto secret_fingerprint = channelSecretFingerprint(channel.secret.data(),
+                                                            channel.secret.size());
+  std::vector<uint8_t> material = companion_public_key_;
+  material.insert(material.end(), secret_fingerprint.begin(), secret_fingerprint.end());
+  const auto identity = channelSecretFingerprint(material.data(), material.size());
+  return hex(identity.data(), identity.size());
+}
+
+std::string CompanionUi::selectedChannelRegion() const {
+  if (selected_channel_ >= channels_.size()) return {};
+  const std::string identity = channelRegionIdentity(channels_[selected_channel_]);
+  const auto found = channel_region_preferences_.find(identity);
+  return identity.empty() || found == channel_region_preferences_.end() ? std::string{} : found->second;
+}
+
+std::string CompanionUi::effectiveSelectedChannelRegion() const {
+  const std::string selected = selectedChannelRegion();
+  return selected.empty() ? active_flood_scope_name_ : selected;
+}
+
+bool CompanionUi::channelRegionMissing() const {
+  const std::string selected = selectedChannelRegion();
+  return !selected.empty() && std::none_of(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+      [&](const KnownFloodScope& scope) {
+        return displayRegionName(scope.name) == displayRegionName(selected);
+      });
+}
+
+bool CompanionUi::setOutgoingScopeForChannel(uint8_t channel_slot, std::string& error) {
+  if (!channel_region_store_error_.empty()) {
+    error = channel_region_store_error_;
+    return false;
+  }
+  const auto channel = std::find_if(channels_.begin(), channels_.end(),
+      [&](const Channel& item) { return item.index == channel_slot; });
+  if (channel == channels_.end()) {
+    error = "channel is no longer available";
+    return false;
+  }
+  const std::string identity = channelRegionIdentity(*channel);
+  if (identity.empty() && !channel_region_preferences_.empty()) {
+    error = "channel identity is unavailable";
+    return false;
+  }
+  const auto preference = channel_region_preferences_.find(identity);
+  const std::string region_name = preference == channel_region_preferences_.end()
+      ? std::string() : preference->second;
+  std::vector<uint8_t> region_key;
+  if (!region_name.empty()) {
+    const auto region = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+        [&](const KnownFloodScope& candidate) {
+          return displayRegionName(candidate.name) == displayRegionName(region_name);
+        });
+    if (region == known_flood_scopes_.end() || region->key.size() != 16) {
+      error = "the channel's saved region is unavailable";
+      return false;
+    }
+    region_key = region->key;
+  }
+  // Default is represented by an empty key: reset this connection's
+  // temporary override, so Companion reads its current shared default.
+  return companion_.setFloodScopeOverride(region_key, false, error, 1500);
+}
+
+std::string CompanionUi::channelRegionForTest(size_t index) const {
+  if (index >= channels_.size()) return {};
+  const std::string identity = channelRegionIdentity(channels_[index]);
+  const auto found = channel_region_preferences_.find(identity);
+  return identity.empty() || found == channel_region_preferences_.end() ? std::string{} : found->second;
+}
+
+bool CompanionUi::channelRegionMissingForTest(size_t index) const {
+  if (index >= channels_.size()) return false;
+  const std::string identity = channelRegionIdentity(channels_[index]);
+  const auto found = channel_region_preferences_.find(identity);
+  if (identity.empty() || found == channel_region_preferences_.end()) return false;
+  return std::none_of(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+      [&](const KnownFloodScope& scope) {
+        return displayRegionName(scope.name) == displayRegionName(found->second);
+      });
+}
+
+std::string CompanionUi::effectiveChannelRegionForTest() const {
+  return effectiveSelectedChannelRegion();
+}
+
+std::string CompanionUi::headerRegionForTest() const {
+  return status_header_ ? status_header_->conversationRegionForTest() : std::string{};
+}
+
+void CompanionUi::selectChannelRegion(size_t selection) {
+  if (selected_channel_ >= channels_.size()) return;
+  const std::string identity = channelRegionIdentity(channels_[selected_channel_]);
+  if (identity.empty()) {
+    channel_region_error_key_ = "channel.region_identity_unavailable";
+    screen_ = UiScreen::ChannelSettings;
+    render();
+    return;
+  }
+  auto updated = channel_region_preferences_;
+  if (selection == 0) {
+    updated.erase(identity);  // Missing entry means inherit the live global default.
+  } else {
+    const size_t region = selection - 1;
+    if (region >= known_flood_scopes_.size()) return;
+    updated[identity] = known_flood_scopes_[region].name;
+  }
+  std::string error;
+  if (!channel_region_store_.save(updated, error)) {
+    channel_region_error_key_ = "channel.region_save_failed";
+    channel_region_store_error_ = error;
+    status_ = error;
+  } else {
+    channel_region_preferences_ = std::move(updated);
+    channel_region_store_error_.clear();
+    channel_region_error_key_.clear();
+    status_.clear();
+  }
+  screen_ = UiScreen::ChannelSettings;
+  render();
+}
+
 void CompanionUi::setKnownFloodScope(std::string name, std::vector<uint8_t> key) {
-  active_flood_scope_name_ = std::move(name);
-  if (active_flood_scope_name_.empty() || key.size() != 16) return;
-  auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-      [&](const KnownFloodScope& scope) { return scope.name == active_flood_scope_name_; });
-  if (found == known_flood_scopes_.end())
-    known_flood_scopes_.push_back({active_flood_scope_name_, std::move(key)});
-  else
-    found->key = std::move(key);
-  persistKnownScopes();
+  name = displayRegionName(name);
+  const std::string previous = active_flood_scope_name_;
+  active_flood_scope_name_ = name;
+  if (!active_flood_scope_name_.empty() && key.size() == 16) {
+    auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
+        [&](const KnownFloodScope& scope) {
+          return scope.key == key || displayRegionName(scope.name) == active_flood_scope_name_;
+        });
+    if (found == known_flood_scopes_.end())
+      known_flood_scopes_.push_back({active_flood_scope_name_, std::move(key)});
+    else {
+      found->name = active_flood_scope_name_;
+      found->key = std::move(key);
+    }
+    persistKnownScopes();
+  }
+  if (previous != active_flood_scope_name_ &&
+      (screen_ == UiScreen::Conversation || screen_ == UiScreen::ChannelSettings ||
+       screen_ == UiScreen::ChannelRegionPicker)) render();
 }
 
 void CompanionUi::persistKnownScopes() {
@@ -1020,11 +1173,14 @@ bool CompanionUi::refreshActiveFloodScope(std::string& error) {
   }
   RadioSetupSettings effective;
   if (!companion_.readRadioSetup(effective, error)) return false;
+  effective.flood_scope_name = displayRegionName(effective.flood_scope_name);
   radio_setup_live_ = effective;
   active_flood_scope_name_ = effective.flood_scope_name;
   if (active_flood_scope_name_.empty() || effective.flood_scope_key.size() != 16) return true;
   auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-      [&](const KnownFloodScope& scope) { return scope.name == active_flood_scope_name_; });
+        [&](const KnownFloodScope& scope) {
+          return scope.key == effective.flood_scope_key || scope.name == active_flood_scope_name_;
+        });
   if (found == known_flood_scopes_.end()) {
     known_flood_scopes_.push_back({active_flood_scope_name_, effective.flood_scope_key});
     persistKnownScopes();
@@ -1048,15 +1204,21 @@ void CompanionUi::openRadioScopeManager(bool standalone) {
     }
   } else if (!radio_setup_live_.flood_scope_name.empty() &&
              radio_setup_live_.flood_scope_key.size() == 16) {
+    radio_setup_live_.flood_scope_name = displayRegionName(radio_setup_live_.flood_scope_name);
     active_flood_scope_name_ = radio_setup_live_.flood_scope_name;
     auto found = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-        [&](const KnownFloodScope& scope) { return scope.name == radio_setup_live_.flood_scope_name; });
+        [&](const KnownFloodScope& scope) {
+          return scope.key == radio_setup_live_.flood_scope_key ||
+              scope.name == radio_setup_live_.flood_scope_name;
+        });
     if (found == known_flood_scopes_.end()) {
       known_flood_scopes_.push_back({radio_setup_live_.flood_scope_name,
                                      radio_setup_live_.flood_scope_key});
       persistKnownScopes();
     } else {
-      if (found->key != radio_setup_live_.flood_scope_key) {
+      if (found->key != radio_setup_live_.flood_scope_key ||
+          found->name != radio_setup_live_.flood_scope_name) {
+        found->name = radio_setup_live_.flood_scope_name;
         found->key = radio_setup_live_.flood_scope_key;
         persistKnownScopes();
       }
@@ -1072,7 +1234,9 @@ void CompanionUi::openRadioScopeManager(bool standalone) {
   size_t selected_index = 0;
   if (!selected_default.empty()) {
     auto selected = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-        [&](const KnownFloodScope& scope) { return scope.name == selected_default; });
+        [&](const KnownFloodScope& scope) {
+          return displayRegionName(scope.name) == displayRegionName(selected_default);
+        });
     if (selected != known_flood_scopes_.end())
       selected_index = static_cast<size_t>(selected - known_flood_scopes_.begin());
   }
@@ -1099,14 +1263,18 @@ bool CompanionUi::activateKnownScope(const KnownFloodScope& scope) {
     render();
     return false;
   }
+  effective.flood_scope_name = displayRegionName(effective.flood_scope_name);
   radio_setup_live_ = effective;
   radio_setup_pending_ = effective;
   active_flood_scope_name_ = effective.flood_scope_name;
   auto selected = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-      [&](const KnownFloodScope& item) { return item.name == active_flood_scope_name_; });
+      [&](const KnownFloodScope& item) {
+        return item.key == effective.flood_scope_key || item.name == active_flood_scope_name_;
+      });
   if (selected != known_flood_scopes_.end())
     radio_scope_selected_scope_ = static_cast<size_t>(selected - known_flood_scopes_.begin());
-  if (effective.flood_scope_name != scope.name || effective.flood_scope_key != scope.key) {
+  if (effective.flood_scope_name != displayRegionName(scope.name) ||
+      effective.flood_scope_key != scope.key) {
     scope_settings_error_ = command_error.empty() ? "radio.scope_verify_failed" : command_error;
     render();
     return false;
@@ -1307,6 +1475,11 @@ size_t CompanionUi::visibleMessageRows() const {
 }
 
 void CompanionUi::key(UiKey key_value) {
+  if (incoming_notification_) {
+    if (key_value == UiKey::Enter) openIncomingNotificationMessage();
+    else if (key_value == UiKey::Back) dismissIncomingNotification();
+    return;
+  }
   if (screen_ == UiScreen::MessageRoute) {
     if (key_value == UiKey::Back) {
       screen_ = UiScreen::Conversation;
@@ -1324,6 +1497,21 @@ void CompanionUi::key(UiKey key_value) {
     }
     return;
   }
+  if (key_value == UiKey::Back && notification_return_state_ &&
+      screen_ == UiScreen::Conversation) {
+    restoreNotificationReturnState();
+    return;
+  }
+  if (key_value == UiKey::Service && screen_ == UiScreen::Conversation &&
+      !direct_conversation_ && !composer_focused_) {
+    saveDraftFromWidget();
+    channel_settings_selection_ = 0;
+    channel_region_error_key_.clear();
+    channel_send_blocked_key_.clear();
+    screen_ = UiScreen::ChannelSettings;
+    render();
+    return;
+  }
   if (key_value == UiKey::Service && screen_ != UiScreen::Service) {
     saveDraftFromWidget();
     return_screen_ = screen_;
@@ -1332,6 +1520,42 @@ void CompanionUi::key(UiKey key_value) {
     service_selection_ = 0;
     requestSetupGpsStatus();
     render();
+    return;
+  }
+  if (screen_ == UiScreen::ChannelSettings) {
+    if (key_value == UiKey::Back) {
+      screen_ = UiScreen::Conversation;
+      channel_region_error_key_.clear();
+      render();
+    } else if (key_value == UiKey::Up || key_value == UiKey::Down) {
+      channel_settings_selection_ = 0;
+      render();
+    } else if (key_value == UiKey::Enter && selected_channel_ < channels_.size()) {
+      channel_region_selection_ = 0;
+      const std::string current = selectedChannelRegion();
+      for (size_t i = 0; i < known_flood_scopes_.size(); ++i)
+        if (displayRegionName(known_flood_scopes_[i].name) == displayRegionName(current))
+          channel_region_selection_ = i + 1;
+      screen_ = UiScreen::ChannelRegionPicker;
+      channel_region_error_key_.clear();
+      render();
+    }
+    return;
+  }
+  if (screen_ == UiScreen::ChannelRegionPicker) {
+    const size_t count = known_flood_scopes_.size() + 1;
+    if (key_value == UiKey::Back) {
+      screen_ = UiScreen::ChannelSettings;
+      render();
+    } else if (key_value == UiKey::Up || key_value == UiKey::Left) {
+      if (count) channel_region_selection_ = (channel_region_selection_ + count - 1) % count;
+      render();
+    } else if (key_value == UiKey::Down || key_value == UiKey::Right) {
+      if (count) channel_region_selection_ = (channel_region_selection_ + 1) % count;
+      render();
+    } else if (key_value == UiKey::Enter) {
+      selectChannelRegion(channel_region_selection_);
+    }
     return;
   }
   if (screen_ == UiScreen::KeyboardSettings) {
@@ -1999,9 +2223,12 @@ void CompanionUi::key(UiKey key_value) {
       if (radio_scope_entry_.empty() || radio_scope_entry_.size() > 30) {
         radio_setup_error_ = "radio.scope_invalid"; render(); return;
       }
-      std::string hash_name = radio_scope_entry_;
-      if (hash_name != "*" && hash_name.front() != '#' && hash_name.front() != '$')
-        hash_name.insert(hash_name.begin(), '#');
+      const std::string scope_name = displayRegionName(radio_scope_entry_);
+      if (scope_name.empty()) {
+        radio_setup_error_ = "radio.scope_invalid"; render(); return;
+      }
+      std::string hash_name = scope_name;
+      if (hash_name != "*" && hash_name.front() != '$') hash_name.insert(hash_name.begin(), '#');
       if (hash_name.front() == '$') {
         radio_setup_error_ = "radio.private_scope_unavailable"; render(); return;
       }
@@ -2009,14 +2236,16 @@ void CompanionUi::key(UiKey key_value) {
       std::array<uint8_t, SHA256::HASH_SIZE> digest{};
       hash.update(hash_name.data(), hash_name.size());
       hash.finalize(digest.data(), digest.size());
-      KnownFloodScope added{hash_name, std::vector<uint8_t>(digest.begin(), digest.begin() + 16)};
+      KnownFloodScope added{scope_name, std::vector<uint8_t>(digest.begin(), digest.begin() + 16)};
       auto known = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-          [&](const KnownFloodScope& scope) { return scope.name == added.name; });
+          [&](const KnownFloodScope& scope) {
+            return scope.key == added.key || displayRegionName(scope.name) == added.name;
+          });
       if (known == known_flood_scopes_.end()) known_flood_scopes_.push_back(added);
-      else known->key = added.key;
+      else { known->name = added.name; known->key = added.key; }
       const size_t selected = static_cast<size_t>(std::find_if(known_flood_scopes_.begin(),
           known_flood_scopes_.end(), [&](const KnownFloodScope& scope) {
-            return scope.name == added.name;
+            return scope.key == added.key || displayRegionName(scope.name) == added.name;
           }) - known_flood_scopes_.begin());
       persistKnownScopes();
       radio_setup_error_.clear();
@@ -2536,6 +2765,7 @@ int32_t CompanionUi::detailScrollPosition() const {
 }
 
 void CompanionUi::text(uint32_t codepoint) {
+  if (incoming_notification_) return;
   if (textarea_ && screen_ == UiScreen::RadioProfileEditor && radio_profile_field_editing_ &&
       codepoint >= 0x20 && codepoint <= 0x7e) {
     if (std::strlen(lv_textarea_get_text(textarea_)) >= 16) return;
@@ -3335,6 +3565,14 @@ void CompanionUi::sendDraft() {
     render();
     return;
   }
+  if (!direct_conversation_ && selected_channel_ < channels_.size() &&
+      ((channel_region_preferences_.size() != 0 &&
+        channelRegionIdentity(channels_[selected_channel_]).empty()) ||
+       !channel_region_store_error_.empty())) {
+    channel_send_blocked_key_ = "channel.region_settings_unavailable";
+    render();
+    return;
+  }
   std::string error;
   const uint32_t sent_timestamp = static_cast<uint32_t>(std::time(nullptr));
   if (direct_conversation_) {
@@ -3394,6 +3632,26 @@ void CompanionUi::sendDraft() {
   }
   if (selected_channel_ >= channels_.size()) return;
   const uint8_t slot = channels_[selected_channel_].index;
+  const std::string channel_region = selectedChannelRegion();
+  if (!channel_region.empty()) {
+    if (channelRegionMissing()) {
+      channel_send_blocked_key_ = "channel.region_missing_send";
+      render();
+      return;
+    }
+  }
+  // An inherited channel must clear this client's override so Companion
+  // resolves the live shared default at packet construction time.
+  channel_send_blocked_key_.clear();
+  // Command 54 is scoped to this TCP client by Companion. Wait for its
+  // acknowledgement before command 3; another BLE client may safely
+  // interleave its own scope change and send between these requests.
+  if (!setOutgoingScopeForChannel(slot, error)) {
+    channel_send_blocked_key_ = "channel.region_transport_blocked";
+    status_ = "Scope setup failed: " + error;
+    render();
+    return;
+  }
   if (!companion_.sendChannelMessage(slot, draft_, sent_timestamp, error, 1500)) {
     if (explicitMessageSendFailure(error) && channel_history_indexes_.find(slot) != channel_history_indexes_.end()) {
       auto& index = channel_history_indexes_.at(slot);
@@ -3401,7 +3659,9 @@ void CompanionUi::sendDraft() {
       if (!history_store_.append(index, {sent_timestamp, true, "Failed", draft_}, ignored, error))
         status_ = "History save failed";
     }
-    status_ = "Send failed: " + error;
+    status_ = error.find("timed out") != std::string::npos
+        ? tr("channel.send_uncertain") + " " + error
+        : "Send failed: " + error;
     render();
     return;
   }
@@ -3438,7 +3698,7 @@ void CompanionUi::sendDraft() {
   render();
 }
 
-void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
+void CompanionUi::appendIncoming(const IncomingMessage& incoming, bool live_arrival) {
   // CLI data is a repeater-command reply, not a user message. Only a scoped
   // request token matched to a resolved full repeater key is consumed here.
   if (incoming.text_type == 1) {
@@ -3458,28 +3718,39 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
     }
     const Contact& contact = *matches.front();
     if (contact.type != 1) { status_ = "Direct message sender is not a Chat contact"; return; }
-    if (incoming_message_activity_) incoming_message_activity_("incoming direct message");
     const uint32_t received_at = static_cast<uint32_t>(std::time(nullptr));
     const bool current = screen_ == UiScreen::Conversation && direct_conversation_ &&
                          direct_contact_key_ == contact.public_key;
     const size_t old_count = current ? messageCount() : 0;
-    const bool following_tail = current && !composer_focused_ &&
+    const bool following_tail = current && !composer_focused_ && !message_detail_open_ &&
+        !incoming_notification_ &&
         (old_count == 0 || selected_message_ >= old_count - 1);
+    bool display_was_asleep = false;
+    if (live_arrival && !incoming_notification_ && incoming_message_activity_)
+      display_was_asleep = incoming_message_activity_("incoming direct message");
+    const bool notify = live_arrival && (incoming_notification_.has_value() || !current ||
+                                         !following_tail || display_was_asleep);
+    if (notify && !incoming_notification_) captureNotificationReturnState();
     StoredDirectMessage stored{incoming.timestamp, received_at, false,
                                incoming.path_len, "", incoming.text};
+    size_t target_index = 0;
     if (!ensureDirectHistory(contact.public_key)) {
-      direct_history_[contact.public_key].push_back({incoming.text, "", contact.name, false,
+      auto& pending = direct_history_[contact.public_key];
+      target_index = pending.size();
+      pending.push_back({incoming.text, "", contact.name, false,
           incoming.timestamp, incoming.path_len, received_at, 0});
       status_ = "Direct history unavailable";
     } else {
       auto& index = direct_history_indexes_.at(contact.public_key);
+      auto& pending = direct_history_[contact.public_key];
+      target_index = index.record_offsets.size() + pending.size();
       size_t message_index = 0;
       std::string error;
       if (!direct_history_store_.append(index, stored, message_index, error)) {
-        direct_history_[contact.public_key].push_back({incoming.text, "", contact.name, false,
+        pending.push_back({incoming.text, "", contact.name, false,
             incoming.timestamp, incoming.path_len, received_at, 0});
         status_ = "Direct history save failed: " + error;
-      }
+      } else target_index = message_index;
       if (!current) {
         ++direct_unread_[contact.public_key];
         if (index.file_exists && !direct_history_store_.setUnread(index, direct_unread_[contact.public_key], error))
@@ -3495,13 +3766,14 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
     invalidateMessagePage();
     sortContactsByActivity();
     if (current) render();
+    addIncomingNotification({true, 0, contact.public_key, target_index, contact.name,
+                             incoming.text}, notify);
     return;
   }
   auto channel = std::find_if(channels_.begin(), channels_.end(), [&](const Channel& item) {
     return item.index == incoming.channel_index;
   });
   if (channel == channels_.end()) return;
-  if (incoming_message_activity_) incoming_message_activity_("incoming channel message");
   const uint8_t slot = incoming.channel_index;
   std::vector<std::vector<uint8_t>> rx_frames;
   rx_frames.reserve(channel_rx_logs_.size());
@@ -3517,9 +3789,17 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
   const bool current = screen_ == UiScreen::Conversation && !direct_conversation_ &&
       selected_channel_ < channels_.size() && channels_[selected_channel_].index == slot;
   const size_t old_count = current ? messageCount() : 0;
-  const bool following_tail = current && !composer_focused_ &&
+  const bool following_tail = current && !composer_focused_ && !message_detail_open_ &&
+      !incoming_notification_ &&
       (old_count == 0 || selected_message_ >= old_count - 1);
+  bool display_was_asleep = false;
+  if (live_arrival && !incoming_notification_ && incoming_message_activity_)
+    display_was_asleep = incoming_message_activity_("incoming channel message");
+  const bool notify = live_arrival && (incoming_notification_.has_value() || !current ||
+                                       !following_tail || display_was_asleep);
+  if (notify && !incoming_notification_) captureNotificationReturnState();
   auto found = channel_history_indexes_.find(slot);
+  size_t target_index = 0;
   if (found == channel_history_indexes_.end()) {
     UiMessage pending{incoming.text, "", "Channel", false, incoming.timestamp,
                       incoming.path_len};
@@ -3530,10 +3810,13 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
       pending.route_path_len = scope_resolution.path_len;
       pending.hop_hashes = scope_resolution.hop_hashes;
     }
+    target_index = history_[slot].size();
     history_[slot].push_back(std::move(pending));
     ++unread_[slot];
     status_ = "History unavailable";
   } else {
+    auto& pending = history_[slot];
+    target_index = found->second.record_offsets.size() + pending.size();
     size_t message_index = 0;
     std::string error;
     StoredUiMessage stored{incoming.timestamp, false, "", incoming.text, incoming.path_len};
@@ -3557,6 +3840,7 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
       history_[slot].push_back(std::move(pending));
       status_ = "History save failed: " + error;
     } else {
+      target_index = message_index;
       if (scope_resolution.state == ChannelScopeState::Confirmed &&
           !history_store_.setScope(found->second, message_index,
                                    scope_resolution.scope, error))
@@ -3578,6 +3862,192 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming) {
   }
   invalidateMessagePage();
   if (current) render();
+  addIncomingNotification({false, slot, {}, target_index, channel->name, incoming.text}, notify);
+}
+
+void CompanionUi::captureNotificationReturnState() {
+  if (notification_return_state_) return;
+  saveDraftFromWidget();
+  NotificationReturnState state;
+  state.screen = screen_;
+  state.selected_channel = selected_channel_;
+  state.channel_offset = channel_offset_;
+  state.selected_contact = selected_contact_;
+  state.contact_offset = contact_offset_;
+  state.selected_message = selected_message_;
+  state.message_offset = message_offset_;
+  state.direct_conversation = direct_conversation_;
+  state.direct_contact_key = direct_contact_key_;
+  state.message_detail_open = message_detail_open_;
+  state.detail_scroll_position = detail_scroll_
+      ? lv_obj_get_scroll_y(detail_scroll_) : detail_scroll_position_;
+  state.message_route_scroll_position = screen_ == UiScreen::MessageRoute && content_
+      ? lv_obj_get_scroll_y(content_) : message_route_scroll_position_;
+  state.composer_focused = composer_focused_;
+  state.had_textarea = textarea_ != nullptr;
+  state.editor_return_to_detail = editor_return_to_detail_;
+  state.detail_hint_visible = detail_hint_visible_;
+  state.draft = draft_;
+  state.active_reply_sender = active_reply_sender_;
+  state.composer_cursor = textarea_
+      ? static_cast<size_t>(lv_textarea_get_cursor_pos(textarea_)) : 0;
+  state.has_reading_offset_snapshot = has_reading_offset_snapshot_;
+  state.reading_message_offset_before_composer = reading_message_offset_before_composer_;
+  state.message_selection_before_composer = message_selection_before_composer_;
+  notification_return_state_ = std::move(state);
+}
+
+void CompanionUi::addIncomingNotification(const IncomingMessageTarget& target, bool eligible) {
+  if (!eligible) return;
+  if (incoming_notification_) {
+    ++incoming_notification_burst_count_;
+  } else {
+    incoming_notification_ = target;
+    incoming_notification_burst_count_ = 0;
+    incoming_notification_deadline_ = std::chrono::steady_clock::now() +
+        std::chrono::seconds(10);
+    incoming_notification_title_for_test_ = target.title;
+    incoming_notification_preview_for_test_ = target.preview;
+  }
+  render();
+}
+
+void CompanionUi::dismissIncomingNotification() {
+  if (!incoming_notification_) return;
+  incoming_notification_.reset();
+  incoming_notification_burst_count_ = 0;
+  restoreNotificationReturnState();
+}
+
+void CompanionUi::restoreNotificationReturnState() {
+  if (!notification_return_state_) {
+    render();
+    return;
+  }
+  NotificationReturnState state = std::move(*notification_return_state_);
+  notification_return_state_.reset();
+  screen_ = state.screen;
+  selected_channel_ = state.selected_channel;
+  channel_offset_ = state.channel_offset;
+  selected_contact_ = state.selected_contact;
+  contact_offset_ = state.contact_offset;
+  selected_message_ = state.selected_message;
+  message_offset_ = state.message_offset;
+  direct_conversation_ = state.direct_conversation;
+  direct_contact_key_ = std::move(state.direct_contact_key);
+  message_detail_open_ = state.message_detail_open;
+  detail_scroll_position_ = state.detail_scroll_position;
+  message_route_scroll_position_ = state.message_route_scroll_position;
+  composer_focused_ = state.composer_focused;
+  editor_return_to_detail_ = state.editor_return_to_detail;
+  detail_hint_visible_ = state.detail_hint_visible;
+  draft_ = std::move(state.draft);
+  active_reply_sender_ = std::move(state.active_reply_sender);
+  has_reading_offset_snapshot_ = state.has_reading_offset_snapshot;
+  reading_message_offset_before_composer_ = state.reading_message_offset_before_composer;
+  message_selection_before_composer_ = state.message_selection_before_composer;
+  detail_scroll_ = nullptr;
+  if (content_) { lv_obj_delete(content_); content_ = nullptr; }
+  if (footer_) { lv_obj_delete(footer_); footer_ = nullptr; }
+  textarea_ = nullptr;
+  invalidateMessagePage();
+  render();
+  if (state.had_textarea && textarea_) {
+    lv_textarea_set_cursor_pos(textarea_, static_cast<int32_t>(state.composer_cursor));
+    updateCompositionCursor();
+  }
+}
+
+void CompanionUi::openIncomingNotificationMessage() {
+  if (!incoming_notification_) return;
+  const IncomingMessageTarget target = *incoming_notification_;
+  incoming_notification_.reset();
+  incoming_notification_burst_count_ = 0;
+  if (target.direct) {
+    auto contact = std::find_if(contacts_.begin(), contacts_.end(), [&](const Contact& item) {
+      return item.public_key == target.contact_public_key;
+    });
+    if (contact == contacts_.end()) {
+      status_ = "Notification message unavailable";
+      restoreNotificationReturnState();
+      return;
+    }
+    selected_contact_ = static_cast<size_t>(contact - contacts_.begin());
+    contact_offset_ = offsetForVisibleSelection(selected_contact_, contact_offset_,
+                                                contacts_.size(), kMenuVisibleRows);
+    openSelectedContact();
+  } else {
+    auto channel = std::find_if(channels_.begin(), channels_.end(), [&](const Channel& item) {
+      return item.index == target.channel_index;
+    });
+    if (channel == channels_.end()) {
+      status_ = "Notification message unavailable";
+      restoreNotificationReturnState();
+      return;
+    }
+    selected_channel_ = static_cast<size_t>(channel - channels_.begin());
+    channel_offset_ = offsetForVisibleSelection(selected_channel_, channel_offset_,
+                                                channels_.size(), kMenuVisibleRows);
+    openSelectedChannel();
+  }
+  if (target.message_index >= messageCount()) {
+    status_ = "Notification message unavailable";
+    restoreNotificationReturnState();
+    return;
+  }
+  selected_message_ = target.message_index;
+  message_offset_ = offsetForVisibleSelection(selected_message_, message_offset_,
+      messageCount(), visibleMessageRows());
+  message_detail_open_ = true;
+  detail_hint_visible_ = false;
+  detail_scroll_position_ = 0;
+  render();
+}
+
+void CompanionUi::renderIncomingNotification() {
+  if (!root_ || !incoming_notification_) return;
+  lv_obj_t* overlay = lv_obj_create(root_);
+  incoming_notification_overlay_ = overlay;
+  lv_obj_remove_style_all(overlay);
+  lv_obj_set_pos(overlay, 0, 0);
+  lv_obj_set_size(overlay, kWidth, kHeight);
+  lv_obj_set_style_bg_color(overlay, kBg, 0);
+  lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(overlay, 0, 0);
+  lv_obj_set_style_radius(overlay, 0, 0);
+  lv_obj_clear_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
+
+  lv_obj_t* accent = lv_obj_create(overlay);
+  lv_obj_remove_style_all(accent);
+  lv_obj_set_pos(accent, 0, 0);
+  lv_obj_set_size(accent, kWidth, 4);
+  lv_obj_set_style_bg_color(accent, kAccent, 0);
+  lv_obj_set_style_bg_opa(accent, LV_OPA_COVER, 0);
+
+  auto* title = label(overlay, incoming_notification_->title.c_str(), 16, 16, 250, 22,
+                      &lv_font_montserrat_14, kText);
+  lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+  if (incoming_notification_burst_count_ != 0) {
+    const std::string more = uiFormat(language_, "notification.more", {
+        {"count", std::to_string(incoming_notification_burst_count_)}});
+    label(overlay, more.c_str(), 266, 17, 40, 20, &lv_font_montserrat_12, kAccent);
+  }
+
+  lv_obj_t* body_panel = lv_obj_create(overlay);
+  lv_obj_remove_style_all(body_panel);
+  lv_obj_set_pos(body_panel, 12, 42);
+  lv_obj_set_size(body_panel, 296, 96);
+  stylePanel(body_panel, kPanel);
+  const std::string preview = truncateUtf8Codepoints(incoming_notification_->preview, 220);
+  auto* body = label(body_panel, preview.c_str(), 10, 7, 274, 82,
+                     incomingNotificationFont(), kText);
+  lv_label_set_long_mode(body, LV_LABEL_LONG_DOT);
+
+  label(overlay, tr("notification.open").c_str(), 14, 141, 140, 18,
+        &lv_font_montserrat_12, kAccent);
+  label(overlay, tr("notification.close").c_str(), 166, 141, 140, 18,
+        &lv_font_montserrat_12, kMuted);
 }
 
 void CompanionUi::refreshDirectDeliveryStates() {
@@ -3607,7 +4077,7 @@ void CompanionUi::refreshDirectDeliveryStates() {
   }
 }
 
-void CompanionUi::drainIncomingQueue() {
+void CompanionUi::drainIncomingQueue(bool live_arrival) {
   if (queue_drain_active_) return;
   queue_drain_active_ = true;
   // CMD_SYNC_NEXT_MESSAGE consumes the shared runtime offline queue. Startup
@@ -3621,7 +4091,7 @@ void CompanionUi::drainIncomingQueue() {
       break;
     }
     if (!available) break;
-    appendIncoming(message);
+    appendIncoming(message, live_arrival);
   }
   queue_drain_active_ = false;
   if (screen_ != UiScreen::Service) render();
@@ -3636,6 +4106,8 @@ void CompanionUi::pollCompanion(int timeout_ms) {
     sendNextRadioScopeQuery();
   }
   const auto now = std::chrono::steady_clock::now();
+  if (incoming_notification_ && now >= incoming_notification_deadline_)
+    dismissIncomingNotification();
   if ((setup_gps_status_pending_ || setup_gps_action_pending_) &&
       now >= setup_gps_deadline_) {
     setup_gps_status_pending_ = false;
@@ -3761,7 +4233,7 @@ void CompanionUi::pollCompanion(int timeout_ms) {
   }
   if (event.type == EventType::CliReply) handleGnssStatusEvent(event);
   if (event.type == EventType::ControlData) handleRepeaterDiscoveryEvent(event);
-  if (event.type == EventType::MessageWaiting) drainIncomingQueue();
+  if (event.type == EventType::MessageWaiting) drainIncomingQueue(true);
   if (event.type == EventType::SendConfirmed) refreshDirectDeliveryStates();
   if (event.type == EventType::AdvertUpdated && event.frame.size() >= 33) {
     std::vector<uint8_t> public_key(event.frame.begin() + 1, event.frame.begin() + 33);
@@ -4242,6 +4714,9 @@ void CompanionUi::sendSharePosition(const GnssStatus& status) {
     const auto index = channel_history_indexes_.find(share_destination_.channel_index);
     if (index == channel_history_indexes_.end()) {
       error = "channel history unavailable";
+    } else if (!setOutgoingScopeForChannel(share_destination_.channel_index, error)) {
+      // Keep the failure local; no position message is sent after a failed
+      // per-channel scope setup.
     } else if (companion_.sendChannelMessage(share_destination_.channel_index, text,
                                               timestamp, error, 1500)) {
       size_t ignored = 0;
@@ -4328,6 +4803,10 @@ void CompanionUi::toggleSetupGps() {
 
 void CompanionUi::render() {
   if (!root_) return;
+  if (incoming_notification_overlay_) {
+    lv_obj_delete(incoming_notification_overlay_);
+    incoming_notification_overlay_ = nullptr;
+  }
   lv_obj_set_style_bg_color(root_, kBg, 0);
   ++render_generation_;
   if (message_detail_open_ && detail_scroll_)
@@ -4402,6 +4881,8 @@ void CompanionUi::render() {
   else if (screen_ == UiScreen::AdvertLocationChoice ||
            screen_ == UiScreen::AdvertLocationWaiting ||
            screen_ == UiScreen::AdvertLocationFallback) header_title = tr("nav.advert_location");
+  else if (screen_ == UiScreen::ChannelSettings) header_title = tr("channel.settings_title");
+  else if (screen_ == UiScreen::ChannelRegionPicker) header_title = tr("channel.region_picker_title");
   else if (screen_ == UiScreen::Conversation) {
     if (direct_conversation_) {
       const auto contact = std::find_if(contacts_.begin(), contacts_.end(), [&](const Contact& c) {
@@ -4459,7 +4940,11 @@ void CompanionUi::render() {
   } else {
     header_title = tr("nav.message");
   }
-  if (status_header_) status_header_->setPageTitle(header_title, top_level);
+  if (status_header_) {
+    status_header_->setPageTitle(header_title, top_level);
+    status_header_->setConversationRegion(screen_ == UiScreen::Conversation &&
+        !direct_conversation_ ? displayRegionName(effectiveSelectedChannelRegion()) : std::string{});
+  }
   content_ = lv_obj_create(root_);
   lv_obj_remove_style_all(content_);
   lv_obj_set_pos(content_, 5, 30);
@@ -4483,6 +4968,11 @@ void CompanionUi::render() {
   lv_obj_clear_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
   if (screen_ == UiScreen::Service || screen_ == UiScreen::CompanionMenu ||
       screen_ == UiScreen::GpsMenu || screen_ == UiScreen::RadioSetupMenu) {
+    lv_obj_add_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(content_, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
+  }
+  if (screen_ == UiScreen::ChannelRegionPicker) {
     lv_obj_add_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
@@ -4540,6 +5030,8 @@ void CompanionUi::render() {
   else if (screen_ == UiScreen::LanguageSettings) renderLanguageSettings();
   else if (screen_ == UiScreen::ThemeSettings) renderThemeSettings();
   else if (screen_ == UiScreen::MessageRoute) renderMessageRoute();
+  else if (screen_ == UiScreen::ChannelSettings) renderChannelSettings();
+  else if (screen_ == UiScreen::ChannelRegionPicker) renderChannelRegionPicker();
   else renderConversation();
 
   if (!full_message) {
@@ -4581,7 +5073,8 @@ void CompanionUi::render() {
             ? tr("hint.channel_choice") :
         channel_management_state_ == ChannelManagementState::AddTypeChoice
             ? tr("hint.channel_choice") : tr("hint.channel_back");
-    const std::string hint = history_save_error
+    const std::string hint = editing && !channel_send_blocked_key_.empty()
+        ? tr(channel_send_blocked_key_.c_str()) : history_save_error
         ? tr(status_ == "History save failed" ? "message.history_save_failed" :
                                                  "message.direct_history_save_failed") :
         tools_status ? tr(tools_result_key_.c_str()) :
@@ -4629,6 +5122,8 @@ void CompanionUi::render() {
         screen_ == UiScreen::GpsMenu ? tr("hint.gps_menu") :
         screen_ == UiScreen::RadioScopeRemoveConfirm ? tr("hint.region_remove_confirm") :
         screen_ == UiScreen::RadioSetupScope ? region_hint :
+        screen_ == UiScreen::ChannelSettings ? tr("hint.channel_settings") :
+        screen_ == UiScreen::ChannelRegionPicker ? tr("hint.channel_region_picker") :
         (screen_ == UiScreen::RadioSetupName || screen_ == UiScreen::RadioSetupManualScope)
             ? tr("hint.radio_text") :
         screen_ == UiScreen::RadioSetupReview
@@ -4652,13 +5147,15 @@ void CompanionUi::render() {
         screen_ == UiScreen::KeyboardSettings || screen_ == UiScreen::LanguageSettings || screen_ == UiScreen::ThemeSettings ? tr("hint.settings") :
         (composer_focused_ ? tr(editor_over_limit ? "hint.composer_blocked" : "hint.composer_send")
                            : screen_ == UiScreen::Conversation && !direct_conversation_ &&
-                               !message_detail_open_ && messageCount() != 0
-                               ? tr("hint.message_view_route") : tr("hint.reading"));
+                               !message_detail_open_ ? tr("hint.channel_reading") :
+                             screen_ == UiScreen::Conversation && !direct_conversation_ &&
+                               messageCount() != 0 ? tr("hint.message_view_route") :
+                             tr("hint.reading"));
     lv_obj_t* hint_label = label(footer, hint.c_str(), 7, 5,
         editing ? 194 : 306, 17, &lv_font_montserrat_10,
         tools_status ? (tools_result_error_ ? kError : kAccent) :
         channel_status ? (channel_notice_error_ ? kError : kAccent) :
-        history_save_error ? kError : kFooterText);
+        history_save_error || (editing && !channel_send_blocked_key_.empty()) ? kError : kFooterText);
     if (editing) {
       editor_hint_label_ = hint_label;
       message_bytes_label_ = label(footer, "", 205, 5, 108, 17,
@@ -4667,6 +5164,7 @@ void CompanionUi::render() {
       updateMessageByteIndicator();
     }
   }
+  if (incoming_notification_) renderIncomingNotification();
 }
 
 void CompanionUi::renderChannels() {
@@ -5796,7 +6294,7 @@ void CompanionUi::renderService() {
   row(5, tr("setup.language"), tr(uiLanguages()[uiLanguageIndex(language_)].label_key));
   row(6, tr("setup.gps"), tr((setup_gps_busy_ || setup_gps_status_pending_) ? "setup.working" :
       setup_gps_error_ ? "setup.error" : setup_gps_enabled_ ? "setup.gps_on" : "setup.off"));
-  row(7, tr("setup.about"), app_version_);
+  row(7, tr("setup.about"), appBuildVersion());
   lv_obj_update_layout(content_);
   if (selected_row) {
     lv_obj_scroll_to_view(selected_row, LV_ANIM_OFF);
@@ -5884,7 +6382,8 @@ void CompanionUi::renderRadioSetupMenu() {
                         &lv_font_montserrat_16, kText);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     if (is_scopes && !active_flood_scope_name_.empty()) {
-      auto* value = label(item, active_flood_scope_name_.c_str(), 210, 3, 91, 18,
+      const std::string value_text = displayRegionName(active_flood_scope_name_);
+      auto* value = label(item, value_text.c_str(), 210, 3, 91, 18,
                           &lv_font_montserrat_12, selected ? kAccent : kMuted);
       lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
       lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
@@ -5904,6 +6403,7 @@ bool CompanionUi::beginRadioSetup(bool fresh_wizard, bool network_only) {
     render();
     return false;
   }
+  radio_setup_live_.flood_scope_name = displayRegionName(radio_setup_live_.flood_scope_name);
   radio_setup_active_ = true;
   radio_setup_fresh_wizard_ = fresh_wizard;
   radio_scope_standalone_ = false;
@@ -6219,10 +6719,13 @@ void CompanionUi::handleRadioScopeResponse(const Event& event) {
       // Private '$' regions require a key response that this protocol does not
       // provide. '*' is the repeater wildcard rather than a named scope.
       if (received_name.empty() || received_name == "*" || received_name.front() == '$') continue;
-      std::string name = received_name.front() == '#' ? received_name : "#" + received_name;
+      const std::string name = displayRegionName(received_name);
+      if (name.empty()) continue;
+      std::string hash_name = name;
+      if (!hash_name.empty() && hash_name.front() != '#') hash_name.insert(hash_name.begin(), '#');
       SHA256 hash;
       std::array<uint8_t, SHA256::HASH_SIZE> digest{};
-      hash.update(name.data(), name.size());
+      hash.update(hash_name.data(), hash_name.size());
       hash.finalize(digest.data(), digest.size());
       std::vector<uint8_t> key(digest.begin(), digest.begin() + 16);
       auto choice = std::find_if(radio_scope_choices_.begin(), radio_scope_choices_.end(),
@@ -6234,11 +6737,12 @@ void CompanionUi::handleRadioScopeResponse(const Event& event) {
         choice->repeaters.push_back(radio_scope_pending_name_);
       }
       auto known = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-          [&](const KnownFloodScope& item) { return item.name == name; });
+          [&](const KnownFloodScope& item) { return item.key == key || item.name == name; });
       if (known == known_flood_scopes_.end()) {
         known_flood_scopes_.push_back({name, std::move(key)});
         ++radio_scope_added_count_;
       } else {
+        known->name = name;
         known->key = std::move(key);
       }
       ++accepted_names;
@@ -6281,6 +6785,7 @@ void CompanionUi::applyRadioSetup() {
     render();
     return;
   }
+  current.flood_scope_name = displayRegionName(current.flood_scope_name);
   std::vector<std::string> failures;
   auto set = [&](bool changed, auto operation, const char* field) {
     if (!changed) return;
@@ -6309,6 +6814,7 @@ void CompanionUi::applyRadioSetup() {
     render();
     return;
   }
+  effective.flood_scope_name = displayRegionName(effective.flood_scope_name);
   const bool name_ok = effective.node_name == radio_setup_pending_.node_name;
   const bool radio_ok = sameRadioParameters(effective, radio_setup_pending_);
   const bool hash_ok = effective.path_hash_mode == radio_setup_pending_.path_hash_mode;
@@ -6332,11 +6838,15 @@ void CompanionUi::applyRadioSetup() {
   active_flood_scope_name_ = effective.flood_scope_name;
   if (!effective.flood_scope_name.empty() && effective.flood_scope_key.size() == 16) {
     auto known = std::find_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
-        [&](const KnownFloodScope& item) { return item.name == effective.flood_scope_name; });
+        [&](const KnownFloodScope& item) {
+          return item.key == effective.flood_scope_key || item.name == effective.flood_scope_name;
+        });
     if (known == known_flood_scopes_.end())
       known_flood_scopes_.push_back({effective.flood_scope_name, effective.flood_scope_key});
-    else
+    else {
+      known->name = effective.flood_scope_name;
       known->key = effective.flood_scope_key;
+    }
   }
   if (!radio_scope_pending_remove_name_.empty() && scope_ok) {
     known_flood_scopes_.erase(std::remove_if(known_flood_scopes_.begin(), known_flood_scopes_.end(),
@@ -6353,7 +6863,7 @@ void CompanionUi::applyRadioSetup() {
           << uiFormat(language_, "radio.effective_name", {{"value", effective.node_name}}) << "\n"
           << uiFormat(language_, "radio.effective_radio", {{"value", radioParametersText(effective, language_)}}) << "\n"
           << uiFormat(language_, "radio.effective_hash", {{"value", std::to_string(unsigned(effective.path_hash_mode + 1)) + " B"}}) << "\n"
-          << uiFormat(language_, "radio.effective_scope", {{"value", effective.flood_scope_name.empty() ? tr("radio.scope_none") : effective.flood_scope_name}});
+          << uiFormat(language_, "radio.effective_scope", {{"value", effective.flood_scope_name.empty() ? tr("radio.scope_none") : displayRegionName(effective.flood_scope_name)}});
   if (!failures.empty()) {
     details << "\n" << tr("radio.not_applied_fields") << ":";
     for (const auto& failure : failures) details << "\n" << failure;
@@ -6496,7 +7006,7 @@ void CompanionUi::renderRadioSetup() {
     const std::string default_name = wizard ? radio_setup_pending_.flood_scope_name
                                              : active_flood_scope_name_;
     const std::string default_text = uiFormat(language_, "radio.default_region",
-        {{"name", default_name.empty() ? tr("radio.no_region") : default_name}});
+        {{"name", default_name.empty() ? tr("radio.no_region") : displayRegionName(default_name)}});
     auto* default_label = label(content_, default_text.c_str(), 6, 0, 297, 15,
         &lv_font_montserrat_12, kAccent);
     lv_label_set_long_mode(default_label, LV_LABEL_LONG_DOT);
@@ -6532,7 +7042,8 @@ void CompanionUi::renderRadioSetup() {
         lv_obj_set_style_border_width(item, focused ? 2 : 1, 0);
         label(item, focused ? ">" : " ", 4, 0, 15, 18,
               &lv_font_montserrat_14, kAccent);
-        auto* name = label(item, scope.name.c_str(), 20, 0,
+        const std::string scope_text = displayRegionName(scope.name);
+        auto* name = label(item, scope_text.c_str(), 20, 0,
             scope.name == default_name || scope.name == radio_scope_pending_remove_name_ ? 171 : 280,
             18, &lv_font_montserrat_14, kText);
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
@@ -6648,7 +7159,8 @@ void CompanionUi::renderRadioSetup() {
       lv_obj_set_style_border_color(item, focused ? kAccent : kLine, 0);
       lv_obj_set_style_border_width(item, focused ? 2 : 1, 0);
       label(item, focused ? ">" : " ", 5, 1, 18, 19, &lv_font_montserrat_14, kAccent);
-      auto* title = label(item, choice.name.c_str(), 27, 1, 274, 18,
+      const std::string choice_text = displayRegionName(choice.name);
+      auto* title = label(item, choice_text.c_str(), 27, 1, 274, 18,
                           &lv_font_montserrat_14, kText);
       lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     }
@@ -6659,14 +7171,14 @@ void CompanionUi::renderRadioSetup() {
     if (radio_setup_network_only_) {
       fields = {{tr("radio.hash"), std::to_string(radio_setup_pending_.path_hash_mode + 1) + " B"},
         {tr("radio.scope"), radio_setup_pending_.flood_scope_name.empty()
-             ? tr("radio.scope_none") : radio_setup_pending_.flood_scope_name},
+             ? tr("radio.scope_none") : displayRegionName(radio_setup_pending_.flood_scope_name)},
         {tr("radio.apply"), ""}, {tr("channel.cancel"), ""}};
     } else {
       fields = {{tr("radio.name"), radio_setup_pending_.node_name},
         {tr("radio.profile"), radioParametersText(radio_setup_pending_, language_)},
         {tr("radio.hash"), std::to_string(radio_setup_pending_.path_hash_mode + 1) + " B"},
         {tr("radio.scope"), radio_setup_pending_.flood_scope_name.empty()
-             ? tr("radio.scope_none") : radio_setup_pending_.flood_scope_name},
+             ? tr("radio.scope_none") : displayRegionName(radio_setup_pending_.flood_scope_name)},
         {tr("radio.apply"), ""}, {tr("channel.cancel"), ""}};
     }
     for (size_t r = 0; r < 4 && radio_review_offset_ + r < fields.size(); ++r) {
@@ -7317,6 +7829,64 @@ void CompanionUi::renderMessageRoute() {
   lv_obj_scroll_to_y(content_, message_route_scroll_position_, LV_ANIM_OFF);
 }
 
+void CompanionUi::renderChannelSettings() {
+  if (selected_channel_ >= channels_.size()) return;
+  auto* row = lv_obj_create(content_);
+  lv_obj_remove_style_all(row);
+  lv_obj_set_pos(row, 1, 2);
+  lv_obj_set_size(row, 308, 27);
+  stylePanel(row, kFocus);
+  lv_obj_set_style_border_color(row, kAccent, 0);
+  lv_obj_set_style_border_width(row, 2, 0);
+  label(row, ">", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
+  label(row, tr("channel.region_row").c_str(), 27, 2, 130, 20,
+        &lv_font_montserrat_16, kText);
+  std::string value = selectedChannelRegion().empty()
+      ? tr("channel.region_default") : displayRegionName(selectedChannelRegion());
+  if (channelRegionMissing())
+    value = uiFormat(language_, "channel.region_missing_value", {{"name", value}});
+  auto* value_label = label(row, value.c_str(), 157, 2, 143, 20,
+                            &lv_font_montserrat_16, channelRegionMissing() ? kError : kMuted);
+  lv_obj_set_style_text_align(value_label, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_label_set_long_mode(value_label, LV_LABEL_LONG_DOT);
+  if (!channel_region_error_key_.empty())
+    label(content_, tr(channel_region_error_key_.c_str()).c_str(), 6, 36, 296, 24,
+          &lv_font_montserrat_12, kError);
+  else
+    label(content_, tr("channel.region_explanation").c_str(), 6, 36, 296, 38,
+          &lv_font_montserrat_12, kMuted);
+}
+
+void CompanionUi::renderChannelRegionPicker() {
+  const std::string current = selectedChannelRegion();
+  const size_t count = known_flood_scopes_.size() + 1;
+  lv_obj_t* selected_row = nullptr;
+  for (size_t index = 0; index < count; ++index) {
+    auto* row = lv_obj_create(content_);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_pos(row, 1, 1 + static_cast<int>(index) * kMenuRowStep);
+    lv_obj_set_size(row, 308, kMenuRowHeight);
+    const bool focused = index == channel_region_selection_;
+    const bool is_default = index == 0;
+    const std::string& region = is_default ? current : known_flood_scopes_[index - 1].name;
+    const bool active = is_default ? current.empty()
+        : displayRegionName(region) == displayRegionName(current);
+    stylePanel(row, focused ? kFocus : kRow);
+    lv_obj_set_style_border_color(row, focused ? kAccent : kLine, 0);
+    lv_obj_set_style_border_width(row, focused ? 2 : 1, 0);
+    if (focused) selected_row = row;
+    label(row, focused ? ">" : " ", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
+    const std::string title = is_default ? tr("channel.region_default") : displayRegionName(region);
+    auto* title_label = label(row, title.c_str(), 27, 2, 247, 20,
+                              &lv_font_montserrat_16, kText);
+    lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
+    if (active)
+      label(row, "*", 281, 2, 16, 20, &lv_font_montserrat_16, kAccent);
+  }
+  lv_obj_update_layout(content_);
+  if (selected_row) lv_obj_scroll_to_view(selected_row, LV_ANIM_OFF);
+}
+
 void CompanionUi::renderConversation() {
   const size_t log_size = messageCount();
   if (message_detail_open_ && !composer_focused_ && selected_message_ < log_size) {
@@ -7514,6 +8084,20 @@ bool EvdevKeyboard::dispatchKeyEvent(int code, int value, bool shift, bool compo
   // Cardputer's blue Sym layer is a distinct KEY_CD event. It is a hardware
   // modifier handled by the keyboard controller, not text or navigation.
   if (code == KEY_CD) return true;
+  auto suppressed = std::find(notification_suppressed_keys_.begin(),
+                              notification_suppressed_keys_.end(), code);
+  if (suppressed != notification_suppressed_keys_.end()) {
+    if (value == 0) notification_suppressed_keys_.erase(suppressed);
+    return true;
+  }
+  if (ui.incomingNotificationActive()) {
+    if (display_sleep && (value == 1 || value == 2)) display_sleep->activity();
+    if (value == 0) return true;
+    notification_suppressed_keys_.push_back(code);
+    if (value == 1 && (code == KEY_ENTER || code == KEY_KPENTER)) ui.key(UiKey::Enter);
+    else if (value == 1 && code == KEY_ESC) ui.key(UiKey::Back);
+    return true;
+  }
   if (display_sleep && display_sleep->sleeping()) {
     if (value == 1 || value == 2) {
       display_sleep->wake();
@@ -7545,6 +8129,11 @@ bool EvdevKeyboard::keyEvent(int code, int value, bool shift, bool compose, Comp
                              bool fn, bool alt, KeyboardLayout layout,
                              bool cardputer_zero_keyboard) {
   if (value == 0) return true;
+  if (ui.incomingNotificationActive()) {
+    if (value != 2 && (code == KEY_ENTER || code == KEY_KPENTER)) ui.key(UiKey::Enter);
+    else if (value != 2 && code == KEY_ESC) ui.key(UiKey::Back);
+    return true;
+  }
   // Linux value=2 is key repeat. Never let a held Enter re-submit after an
   // accepted send clears the draft, or retry repeatedly while a send fails.
   if (value == 2 && (code == KEY_ENTER || code == KEY_KPENTER)) return true;

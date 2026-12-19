@@ -39,14 +39,17 @@ extern const lv_font_t lv_font_polish_10;
 extern const lv_font_t lv_font_polish_12;
 extern const lv_font_t lv_font_polish_14;
 extern const lv_font_t lv_font_polish_16;
+extern const lv_font_t lv_font_polish_22;
 extern const lv_font_t lv_font_cyrillic_10;
 extern const lv_font_t lv_font_cyrillic_12;
 extern const lv_font_t lv_font_cyrillic_14;
 extern const lv_font_t lv_font_cyrillic_16;
+extern const lv_font_t lv_font_cyrillic_22;
 extern const lv_font_t lv_font_emoji_10;
 extern const lv_font_t lv_font_emoji_12;
 extern const lv_font_t lv_font_emoji_14;
 extern const lv_font_t lv_font_emoji_16;
+extern const lv_font_t lv_font_emoji_22;
 bool lv_font_emoji_has_codepoint(uint32_t codepoint);
 }
 
@@ -67,6 +70,17 @@ class FakeTransport final : public FrameTransport {
     frame = std::move(incoming.front()); incoming.pop_front(); return true;
   }
 };
+
+static bool lvTreeHasLabelText(lv_obj_t* object, const std::string& expected) {
+  if (!object) return false;
+  if (lv_obj_check_type(object, &lv_label_class) &&
+      expected == lv_label_get_text(object)) return true;
+  const uint32_t child_count = lv_obj_get_child_count(object);
+  for (uint32_t i = 0; i < child_count; ++i) {
+    if (lvTreeHasLabelText(lv_obj_get_child(object, i), expected)) return true;
+  }
+  return false;
+}
 
 static std::vector<uint8_t> err(uint8_t code) { return {1, code}; }
 static std::vector<uint8_t> channelInfo(uint8_t index, const char* name) {
@@ -174,7 +188,7 @@ static void testChannelMessageScopeResolution() {
       {{0, "ch", reference_channel_secret}}, {reference_rx}, 0, 0, "hello",
       {{"#test", reference_scope_key}});
   assert(reference_result.state == ChannelScopeState::Confirmed &&
-         reference_result.scope == "#test");
+         reference_result.scope == "test");
   const std::string utf8_text = "Zażółć 🚶";
   constexpr uint32_t utf8_timestamp = 1800000001;
   const auto utf8_rx = makeRxChannelPacket(reference_channel_secret, utf8_timestamp,
@@ -183,7 +197,7 @@ static void testChannelMessageScopeResolution() {
       {{0, "ch", reference_channel_secret}}, {utf8_rx}, 0, utf8_timestamp,
       utf8_text, {{"#test", reference_scope_key}});
   assert(reference_result.state == ChannelScopeState::Confirmed &&
-         reference_result.scope == "#test");
+         reference_result.scope == "test");
 
   const std::vector<uint8_t> channel_secret(16, 0x31);
   const std::vector<uint8_t> default_key(16, 0x52), received_key(16, 0x73), unknown_key(16, 0x94);
@@ -214,7 +228,13 @@ static void testChannelMessageScopeResolution() {
   assert(result.state == ChannelScopeState::Unknown && result.scope.empty());
   result = resolveIncomingChannelScope(channels, {scoped}, 4, timestamp, text,
       {{"one", received_key}, {"two", received_key}});
-  assert(result.state == ChannelScopeState::Ambiguous && result.scope.empty());
+  assert(result.state == ChannelScopeState::Confirmed && result.scope == "one");
+  // Legacy registry entries may contain both spellings of a hashtag region.
+  // The key is identical, so this is one detected scope, displayed without
+  // the channel-style '#' marker used for derivation.
+  result = resolveIncomingChannelScope(channels, {scoped}, 4, timestamp, text,
+      {{"#pl-podlasie", received_key}, {"pl-podlasie", received_key}});
+  assert(result.state == ChannelScopeState::Confirmed && result.scope == "pl-podlasie");
   const auto other_scope = makeRxChannelPacket(channel_secret, timestamp, text, 0, default_key);
   result = resolveIncomingChannelScope(channels, {scoped, other_scope}, 4, timestamp, text, known);
   // Like meshcore_py.findLogChannelMsg(), the newest matching RX record is
@@ -375,13 +395,222 @@ static void testKnownFloodScopeStore(const std::string& out) {
   assert((dir_info.st_mode & 0777) == 0700 && (file_info.st_mode & 0777) == 0600);
   const auto restored = store.load(error);
   assert(error.empty() && restored.size() == 2);
-  assert(restored[0].name == "#pl" && restored[0].key == std::vector<uint8_t>(16, 0x11));
-  assert(restored[1].name == "#pl-podlasie" && restored[1].key == std::vector<uint8_t>(16, 0x22));
+  assert(restored[0].name == "pl" && restored[0].key == std::vector<uint8_t>(16, 0x11));
+  assert(restored[1].name == "pl-podlasie" && restored[1].key == std::vector<uint8_t>(16, 0x22));
+  const std::vector<uint8_t> legacy_region_key(16, 0x33);
+  assert(store.save({{"#pl-podlasie", legacy_region_key},
+                     {"pl-podlasie", legacy_region_key}}, error));
+  const auto aliases = store.load(error);
+  assert(error.empty() && aliases.size() == 1 && aliases[0].name == "pl-podlasie" &&
+         aliases[0].key == legacy_region_key);
   {
     std::ofstream corrupt(path, std::ios::trunc);
     corrupt << "MCZFS1\nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\t23706c\n";
   }
   assert(store.load(error).empty() && !error.empty());
+}
+
+static void testChannelRegionSettings(const std::string& out) {
+  const std::string state = out + "/channel-region-settings";
+  std::filesystem::remove_all(state);
+  std::filesystem::create_directories(state);
+  const std::string scopes_path = state + "/config/known-flood-scopes";
+  const std::vector<uint8_t> companion_key(32, 0x7a);
+  const std::vector<uint8_t> first_secret(16, 0x31);
+  const std::vector<uint8_t> second_secret(16, 0x32);
+  const std::vector<uint8_t> first_scope_key(16, 0x41);
+  const std::vector<uint8_t> second_scope_key(16, 0x42);
+  FakeTransport io;
+  CompanionTools client(io);
+  CompanionUi ui(client, {{0, "#testy", first_secret}, {1, "#other", second_secret}},
+                 state, companion_key, scopes_path);
+  ui.updateStatusHeader(true);
+  ui.setKnownFloodScope("#pl-bia", second_scope_key);
+  ui.setKnownFloodScope("#pl-podlasie", first_scope_key);
+  ui.key(UiKey::Enter); // Open #testy.
+  assert(ui.screen() == UiScreen::Conversation);
+  assert(ui.headerRegionForTest() == "pl-podlasie");
+  assert(saveSimulatorScreenshot(out + "/channel-region-header-en-320x170.ppm"));
+
+  // S opens channel settings only while reading the channel.
+  assert(EvdevKeyboard::keyEvent(KEY_S, 1, false, false, ui));
+  assert(ui.screen() == UiScreen::ChannelSettings);
+  ui.key(UiKey::Enter);
+  assert(ui.screen() == UiScreen::ChannelRegionPicker);
+  assert(ui.channelRegionPickerSelectionForTest() == 0); // Default inherits the global region.
+  assert(saveSimulatorScreenshot(out + "/channel-region-picker-en-320x170.ppm"));
+  ui.key(UiKey::Down); // Focus #pl-bia.
+  ui.key(UiKey::Enter);
+  assert(ui.screen() == UiScreen::ChannelSettings);
+  assert(ui.channelRegionForTest(0) == "pl-bia");
+  assert(ui.effectiveChannelRegionForTest() == "pl-bia");
+  assert(ui.headerRegionForTest().empty()); // Settings header is not a conversation header.
+  ui.key(UiKey::Back);
+  assert(ui.screen() == UiScreen::Conversation && ui.headerRegionForTest() == "pl-bia");
+  {
+    FakeTransport restart_io;
+    CompanionTools restart_client(restart_io);
+    CompanionUi restarted(restart_client,
+        {{0, "#testy", first_secret}, {1, "#other", second_secret}}, state,
+        companion_key, scopes_path);
+    assert(restarted.channelRegionForTest(0) == "pl-bia");
+    assert(restarted.channelRegionForTest(1).empty());
+    restarted.setKnownFloodScope("#pl-podlasie", first_scope_key);
+    restarted.key(UiKey::Enter);
+    assert(restarted.headerRegionForTest() == "pl-bia");
+  }
+
+  // In the editor, S remains ordinary input. A named region is set and
+  // acknowledged before the ordinary channel-send command is issued.
+  ui.key(UiKey::Tab);
+  assert(ui.composerFocusedForTest());
+  assert(EvdevKeyboard::keyEvent(KEY_S, 1, false, true, ui));
+  assert(ui.draftForTest() == "s");
+  io.outgoing.clear();
+  io.on_send = [&](const std::vector<uint8_t>& command) {
+    if (!command.empty() && (command[0] == 54 || command[0] == 3))
+      io.incoming.push_back({0});
+  };
+  ui.key(UiKey::Send);
+  assert(io.outgoing.size() == 2 && io.outgoing[0][0] == 54 &&
+         io.outgoing[0][1] == 0 && io.outgoing[0].size() == 18 &&
+         io.outgoing[0][2] == second_scope_key[0] && io.outgoing[1][0] == 3);
+  assert(!ui.composerFocusedForTest() && ui.draftForTest().empty());
+
+  // If scope setup is rejected, the send command is never issued and the
+  // editable draft remains intact.
+  ui.key(UiKey::Tab);
+  for (char c : std::string("keep")) ui.text(static_cast<uint32_t>(c));
+  io.outgoing.clear();
+  io.on_send = [&](const std::vector<uint8_t>& command) {
+    if (!command.empty() && command[0] == 54) io.incoming.push_back({1, 3});
+  };
+  ui.key(UiKey::Send);
+  assert(io.outgoing.size() == 1 && io.outgoing[0][0] == 54);
+  assert(ui.composerFocusedForTest() && ui.draftForTest() == "keep");
+  io.on_send = {};
+  ui.key(UiKey::Back);
+  assert(ui.screen() == UiScreen::Conversation);
+
+  // Esc from the picker does not change the stored value.
+  ui.key(UiKey::Service);
+  ui.key(UiKey::Enter);
+  ui.key(UiKey::Down);
+  ui.key(UiKey::Back);
+  assert(ui.screen() == UiScreen::ChannelSettings && ui.channelRegionForTest(0) == "pl-bia");
+  ui.key(UiKey::Enter);
+  ui.key(UiKey::Up); // Default.
+  ui.key(UiKey::Enter);
+  assert(ui.channelRegionForTest(0).empty());
+  ui.key(UiKey::Back);
+
+  // Default sends issue reset mode 0 without a key before command 3.
+  ui.key(UiKey::Tab);
+  for (char c : std::string("inherit")) ui.text(static_cast<uint32_t>(c));
+  io.outgoing.clear();
+  io.on_send = [&](const std::vector<uint8_t>& command) {
+    if (!command.empty() && (command[0] == 54 || command[0] == 3))
+      io.incoming.push_back({0});
+  };
+  ui.key(UiKey::Send);
+  assert(io.outgoing.size() == 2 && io.outgoing[0] == std::vector<uint8_t>({54, 0}) &&
+         io.outgoing[1][0] == 3);
+  io.on_send = {};
+
+  // Inheriting channels follow the current global value and clear their
+  // header when Companion reports no global default.
+  ui.setKnownFloodScope("#pl-new", std::vector<uint8_t>(16, 0x43));
+  assert(ui.headerRegionForTest() == "pl-new");
+  ui.setKnownFloodScope({}, {});
+  assert(ui.headerRegionForTest().empty());
+
+  // Restore an explicit preference before testing deletion from the shared
+  // saved-region registry.
+  ui.key(UiKey::Service);
+  ui.key(UiKey::Enter);
+  ui.key(UiKey::Down);
+  ui.key(UiKey::Enter);
+  assert(ui.channelRegionForTest(0) == "pl-bia");
+  ui.key(UiKey::Back);
+
+  // The explicit choice is stable across restart, while another channel
+  // remains in Default mode. Reusing the slot for a different key has no pref.
+  ui.key(UiKey::Back); // Return to the channel list.
+  ui.key(UiKey::Down); ui.key(UiKey::Enter); // Open #other in Default mode.
+  assert(ui.screen() == UiScreen::Conversation && ui.effectiveChannelRegionForTest().empty());
+  ui.key(UiKey::Tab); ui.text('d');
+  io.on_send = [&io](const std::vector<uint8_t>& command) {
+    if (!command.empty() && command[0] == 54) io.incoming.push_back({0});
+    else if (!command.empty() && command[0] == 3) io.incoming.push_back({6});
+  };
+  io.outgoing.clear();
+  ui.key(UiKey::Send);
+  assert(io.outgoing.size() == 2 && io.outgoing[0] == std::vector<uint8_t>({54, 0}) &&
+         io.outgoing[1][0] == 3);
+
+  // Remove that region through the real global manager. The stale channel
+  // preference remains visible and sends fail closed.
+  FakeTransport manager_io;
+  RadioSetupSettings manager_live = sampleRadioSettings();
+  manager_live.flood_scope_name = "#pl-podlasie";
+  manager_live.flood_scope_key = first_scope_key;
+  attachRadioSetupResponder(manager_io, manager_live);
+  CompanionTools manager_client(manager_io);
+  CompanionUi manager(manager_client,
+      {{0, "#testy", first_secret}, {1, "#other", second_secret}}, state,
+      companion_key, scopes_path);
+  assert(manager.channelRegionForTest(0) == "pl-bia");
+  openRadioMenu(manager);
+  for (int i = 0; i < 3; ++i) manager.key(UiKey::Down);
+  manager.key(UiKey::Enter);
+  assert(manager.screen() == UiScreen::RadioSetupScope);
+  manager.key(UiKey::Up); // Focus #pl-bia, the inactive saved region.
+  assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, manager));
+  assert(manager.screen() == UiScreen::RadioScopeRemoveConfirm);
+  manager.key(UiKey::Enter);
+  assert(manager.screen() == UiScreen::RadioSetupScope);
+  assert(manager.channelRegionForTest(0) == "pl-bia" &&
+         manager.channelRegionMissingForTest(0));
+  manager.key(UiKey::Back); manager.key(UiKey::Back); manager.key(UiKey::Back);
+  manager.key(UiKey::Enter); // Open #testy.
+  manager.key(UiKey::Tab); manager.text('m');
+  manager_io.outgoing.clear();
+  manager.key(UiKey::Send);
+  assert(manager.composerFocusedForTest() && !manager.draftForTest().empty() &&
+         manager.draftForTest().back() == 'm' &&
+         manager_io.outgoing.empty());
+
+  const std::string polish_state = state + "-polish";
+  std::filesystem::remove_all(polish_state);
+  std::filesystem::create_directories(polish_state);
+  std::string language_error;
+  assert(LanguageStore(polish_state + "/language").save(kPolishLanguage, language_error));
+  FakeTransport polish_io;
+  CompanionTools polish_client(polish_io);
+  CompanionUi polish(polish_client, {{0, "#testy", first_secret}}, polish_state,
+                     companion_key, polish_state + "/known-flood-scopes");
+  polish.setKnownFloodScope("#pl-podlasie", first_scope_key);
+  polish.key(UiKey::Enter);
+  assert(saveSimulatorScreenshot(out + "/channel-region-header-pl-320x170.ppm"));
+  polish.key(UiKey::Service); polish.key(UiKey::Enter);
+  assert(polish.screen() == UiScreen::ChannelRegionPicker);
+  assert(saveSimulatorScreenshot(out + "/channel-region-picker-pl-320x170.ppm"));
+  polish.key(UiKey::Enter);
+
+  {
+    FakeTransport restart_io;
+    CompanionTools restart_client(restart_io);
+    CompanionUi restarted(restart_client,
+        {{0, "#testy", first_secret}, {1, "#other", second_secret}}, state,
+        companion_key, scopes_path);
+    assert(restarted.channelRegionForTest(0) == "pl-bia");
+    assert(restarted.channelRegionForTest(1).empty());
+    restarted.setKnownFloodScope("#pl-podlasie", first_scope_key);
+    restarted.key(UiKey::Enter);
+    assert(restarted.headerRegionForTest() == "pl-bia");
+    restarted.setChannels({{0, "#replacement", std::vector<uint8_t>(16, 0x99)}});
+    assert(restarted.channelRegionForTest(0).empty());
+  }
 }
 
 static Contact sampleRepeaterContact(const std::vector<uint8_t>& key) {
@@ -434,6 +663,7 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(out);
   testKnownFloodScopeStore(out);
   assert(createSimulatorDisplay());
+  testChannelRegionSettings(out);
 
   // Share-position labels distinguish the built-in Public channel from
   // hashtag channels and preserve ordinary/private channel names verbatim.
@@ -492,15 +722,18 @@ int main(int argc, char** argv) {
     CompanionTools about_client(about_io);
     CompanionUi about_ui(about_client, {{0, "Public"}}, about_state,
                          std::vector<uint8_t>(32, 0x78));
-    about_ui.setAppVersionForTest(release_version);
+    // A GUI-only update can run beside a manifest from an older package.
+    about_ui.setAppVersionForTest("v1.19.0-gui0.3.0");
     about_ui.setServiceState("Stopped", false, false, false);
     about_ui.key(UiKey::Service);
     for (int i = 0; i < 7; ++i) about_ui.key(UiKey::Down);
     assert(about_ui.serviceSelectionForTest() == 7);
     assert(saveSimulatorScreenshot(out + "/setup-about-en-320x170.ppm"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.3"));
+    assert(!lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.0"));
     about_ui.key(UiKey::Enter);
     assert(about_ui.screen() == UiScreen::About);
-    assert(about_ui.appVersion() == "v1.19.0-gui0.2.1");
+    assert(about_ui.appVersion() == "v1.19.0-gui0.3.0");
     assert(about_io.outgoing.empty()); // About works with Companion stopped and is read-only.
     assert(saveSimulatorScreenshot(out + "/about-en-320x170.ppm"));
     about_ui.key(UiKey::Back);
@@ -636,7 +869,7 @@ int main(int argc, char** argv) {
     CompanionTools client(io);
     CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a));
     openRadioMenu(ui);
-    assert(ui.activeFloodScopeNameForTest() == "#Old");
+    assert(ui.activeFloodScopeNameForTest() == "Old");
     assert(saveSimulatorScreenshot(out + "/region-scope-menu-default-en-320x170.ppm"));
 
     for (int i = 0; i < 3; ++i) ui.key(UiKey::Down);
@@ -657,7 +890,7 @@ int main(int argc, char** argv) {
     live.flood_scope_key.assign(digest.begin(), digest.begin() + 16);
     ui.updateStatusHeader(false);
     ui.updateStatusHeader(true);
-    assert(ui.activeFloodScopeNameForTest() == "#New");
+    assert(ui.activeFloodScopeNameForTest() == "New");
   }
   {
     const std::string state = out + "/radio-scope-menu-default-polish";
@@ -684,7 +917,7 @@ int main(int argc, char** argv) {
     CompanionTools client(io);
     CompanionUi ui(client, {{0, "Public"}}, state, std::vector<uint8_t>(32, 0x7a));
     openRadioMenu(ui);
-    assert(ui.activeFloodScopeNameForTest() == "#Old");
+    assert(ui.activeFloodScopeNameForTest() == "Old");
     assert(saveSimulatorScreenshot(out + "/region-scope-menu-default-pl-320x170.ppm"));
   }
 
@@ -719,11 +952,11 @@ int main(int argc, char** argv) {
         ui.key(UiKey::Enter); assert(ui.screen() == UiScreen::RadioSetupScope);
       };
       add("Second");
-      assert(ui.activeFloodScopeNameForTest() == "#Old" && live.flood_scope_name == "#Old");
+      assert(ui.activeFloodScopeNameForTest() == "Old" && live.flood_scope_name == "#Old");
       add("Second"); // duplicate manual input does not add a second registry row
       assert(ui.knownFloodScopesForTest().size() == 2);
       ui.key(UiKey::Enter); // set focused #Second as default
-      assert(live.flood_scope_name == "#Second");
+      assert(live.flood_scope_name == "Second");
       ui.key(UiKey::Enter); // Enter again clears default without removing the row
       assert(live.flood_scope_name.empty() && ui.knownFloodScopesForTest().size() == 2);
       ui.key(UiKey::Enter); // set it again for removal tests
@@ -741,12 +974,12 @@ int main(int argc, char** argv) {
       assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // Back to inactive #Old.
       assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui));
       ui.key(UiKey::Enter); // confirm inactive removal
-      assert(ui.knownFloodScopesForTest().size() == 1 && live.flood_scope_name == "#Second");
+      assert(ui.knownFloodScopesForTest().size() == 1 && live.flood_scope_name == "Second");
       add("Third");
       assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // focus and remove active #Second
       assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui)); ui.key(UiKey::Enter);
       assert(ui.screen() == UiScreen::RadioSetupScope);
-      assert(ui.knownFloodScopesForTest().size() == 1 && ui.knownFloodScopesForTest()[0].name == "#Third");
+      assert(ui.knownFloodScopesForTest().size() == 1 && ui.knownFloodScopesForTest()[0].name == "Third");
       assert(ui.activeFloodScopeNameForTest().empty() && live.flood_scope_name.empty());
       assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui));
       ui.key(UiKey::Enter); // remove last saved region, no auto-default
@@ -821,11 +1054,11 @@ int main(int argc, char** argv) {
       ui.key(UiKey::Enter); // pending No region
       assert(ui.radioSetupPendingForTest().flood_scope_name.empty() && live.flood_scope_name == "#Old");
       ui.key(UiKey::Down); ui.key(UiKey::Enter); // pending #One
-      assert(ui.radioSetupPendingForTest().flood_scope_name == "#One");
+      assert(ui.radioSetupPendingForTest().flood_scope_name == "One");
       assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui)); // Focus live default #Old.
       assert(EvdevKeyboard::keyEvent(KEY_R, 1, false, false, ui)); ui.key(UiKey::Enter);
       assert(ui.screen() == UiScreen::RadioSetupScope && ui.knownFloodScopesForTest().size() == 2);
-      assert(ui.radioSetupPendingForTest().flood_scope_name == "#One" && live.flood_scope_name == "#Old");
+      assert(ui.radioSetupPendingForTest().flood_scope_name == "One" && live.flood_scope_name == "#Old");
       for (int i = 0; i < 4; ++i) ui.key(UiKey::Down); // Review action.
       ui.key(UiKey::Enter);
       assert(ui.screen() == UiScreen::RadioSetupReview);
@@ -842,10 +1075,10 @@ int main(int argc, char** argv) {
       openRadioWizard(ui); ui.key(UiKey::Enter); ui.key(UiKey::Enter); ui.key(UiKey::Enter);
       ui.key(UiKey::Down); ui.key(UiKey::Enter); // pending #One
       ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Down); ui.key(UiKey::Enter); // Review
-      assert(ui.screen() == UiScreen::RadioSetupReview && ui.radioSetupPendingForTest().flood_scope_name == "#One");
+      assert(ui.screen() == UiScreen::RadioSetupReview && ui.radioSetupPendingForTest().flood_scope_name == "One");
       for (int i = 0; i < 4; ++i) ui.key(UiKey::Down); // Apply
       ui.key(UiKey::Enter);
-      assert(ui.screen() == UiScreen::RadioSetupResult && live.flood_scope_name == "#One");
+      assert(ui.screen() == UiScreen::RadioSetupResult && live.flood_scope_name == "One");
     }
   }
 
@@ -872,7 +1105,7 @@ int main(int argc, char** argv) {
     assert(ui.knownFloodScopesForTest().size() == 2);
     ui.key(UiKey::Enter); // Setting a region is the row action; Companion rejects it.
     assert(ui.knownFloodScopesForTest().size() == 2);
-    assert(ui.activeFloodScopeNameForTest() == "#Old" && live.flood_scope_name == "#Old");
+    assert(ui.activeFloodScopeNameForTest() == "Old" && live.flood_scope_name == "#Old");
     assert(!ui.scopeSettingsErrorForTest().empty());
     assert(saveSimulatorScreenshot(out + "/setup-radio-scope-rejected-default-320x170.ppm"));
   }
@@ -972,10 +1205,10 @@ int main(int argc, char** argv) {
     assert(ui.knownFloodScopesForTest().size() == 2);
     const auto known_scopes = ui.knownFloodScopesForTest();
     assert(std::any_of(known_scopes.begin(), known_scopes.end(),
-        [](const KnownFloodScope& scope) { return scope.name == "#pl-bia"; }));
-    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Old");
+        [](const KnownFloodScope& scope) { return scope.name == "pl-bia"; }));
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "Old");
     // Adding a manual scope preserves the already selected outgoing default.
-    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Old");
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "Old");
     for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action after two regions.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
@@ -1142,7 +1375,7 @@ int main(int argc, char** argv) {
     ui.key(UiKey::Enter); // Review after the single known scope.
     assert(ui.screen() == UiScreen::RadioSetupReview);
     assert(ui.radioSetupPendingForTest().spreading_factor == 9 &&
-           ui.radioSetupPendingForTest().flood_scope_name == "#Old");
+           ui.radioSetupPendingForTest().flood_scope_name == "Old");
     assert(saveSimulatorScreenshot(out + "/radio-profile-wizard-review-320x170.ppm"));
     for (int i = 0; i < 4; ++i) ui.key(UiKey::Down);
     ui.key(UiKey::Enter);
@@ -1302,7 +1535,7 @@ int main(int argc, char** argv) {
     assert(ui.screen() == UiScreen::RadioSetupScope);
     assert(ui.radioScopeChoicesForTest().size() == 2);
     assert(ui.radioScopeDiscoveryActiveForTest()); // Results appear before discovery ends.
-    assert(ui.radioScopeChoicesForTest()[0].name == "#Region One");
+    assert(ui.radioScopeChoicesForTest()[0].name == "Region One");
     assert(ui.radioScopeChoicesForTest()[0].repeaters == std::vector<std::string>{"Test Repeater"});
     assert(saveSimulatorScreenshot(out + "/radio-setup-discovery-results-320x170.ppm"));
     ui.expireRepeaterDiscoveryForTest();
@@ -1312,7 +1545,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
-    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Region Two");
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "Region Two");
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::RadioSetupScope);
   }
@@ -1351,7 +1584,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
-    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Region Two");
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "Region Two");
     assert(ui.contactCountForTest() == 0);
   }
 
@@ -1410,7 +1643,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; ++i) ui.key(UiKey::Down); // Review action after selecting #Five.
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::RadioSetupReview);
-    assert(ui.radioSetupPendingForTest().flood_scope_name == "#Five");
+    assert(ui.radioSetupPendingForTest().flood_scope_name == "Five");
     assert(!ui.radioScopeDiscoveryActiveForTest());
   }
 
@@ -2255,6 +2488,7 @@ int main(int argc, char** argv) {
     nav_ui.key(UiKey::Tab);
     nav_ui.text('x');
     nav_io.incoming.push_back({0});
+    nav_io.incoming.push_back({0}); // command 54 ack, then command 3 ack
     nav_ui.key(UiKey::Send);
     assert(nav_io.outgoing.back().size() >= 3 && nav_io.outgoing.back()[0] == 3 &&
            nav_io.outgoing.back()[2] == 6);
@@ -2727,6 +2961,8 @@ int main(int argc, char** argv) {
           io.incoming.push_back(cli("OK - turning on and acquiring"));
         } else if (configured(command, "gps off")) {
           io.incoming.push_back(cli("OK"));
+        } else if (!command.empty() && command[0] == 54) {
+          io.incoming.push_back({0});
         } else if (!command.empty() && command[0] == 3) {
           io.incoming.push_back({0});
         }
@@ -2748,12 +2984,13 @@ int main(int argc, char** argv) {
       assert(ui.screen() == UiScreen::SharePositionResult);
       assert(ui.shareResultForTest() == "share.sent");
       assert(diag == 2);
-      assert(io.outgoing.size() == 5);
+      assert(io.outgoing.size() == 6);
       assert(configured(io.outgoing[2], "gps diag"));
-      assert(io.outgoing[3].size() > 7 && io.outgoing[3][0] == 3);
-      const std::string sent_text(io.outgoing[3].begin() + 7, io.outgoing[3].end());
+      assert(io.outgoing[3] == std::vector<uint8_t>({54, 0}));
+      assert(io.outgoing[4].size() > 7 && io.outgoing[4][0] == 3);
+      const std::string sent_text(io.outgoing[4].begin() + 7, io.outgoing[4].end());
       assert(sent_text == "[LOC]51.12345,-0.12345");
-      assert(configured(io.outgoing[4], "gps off"));
+      assert(configured(io.outgoing[5], "gps off"));
       assert(!ui.shareTemporaryGpsForTest());
       assert(saveSimulatorScreenshot(out + "/share-position-result-320x170.ppm"));
     }
@@ -2811,13 +3048,15 @@ int main(int argc, char** argv) {
           io.incoming.push_back(cli(diag == 1
               ? "req:1 enabled:1 available:1 state:stale sats:4 lat:51.00000 lon:-0.10000 age_ms:9000 error:none"
               : "req:1 enabled:1 available:1 state:valid sats:7 lat:51.00001 lon:-0.10001 age_ms:400 error:none"));
-        } else if (!command.empty() && command[0] == 3) io.incoming.push_back({0});
+        } else if (!command.empty() && command[0] == 54) io.incoming.push_back({0});
+        else if (!command.empty() && command[0] == 3) io.incoming.push_back({0});
       };
       openChannelConfirmation(ui);
       ui.pollCompanion(0);
       assert(io.outgoing.size() == 1 && ui.screen() == UiScreen::SharePositionWaiting);
       ui.pollShareNowForTest();
-      assert(io.outgoing.size() == 3 && io.outgoing[1][0] == 66 && io.outgoing[2][0] == 3);
+      assert(io.outgoing.size() == 4 && io.outgoing[1][0] == 66 &&
+             io.outgoing[2] == std::vector<uint8_t>({54, 0}) && io.outgoing[3][0] == 3);
       assert(ui.shareResultForTest() == "share.sent");
     }
 
@@ -3024,7 +3263,8 @@ int main(int argc, char** argv) {
     preview_ui.key(UiKey::Tab);
     for (char c : std::string("On my way; see you there."))
       preview_ui.text(static_cast<uint32_t>(c));
-    preview_io.incoming.push_back({0}); // Companion accepts the channel send.
+    preview_io.incoming.push_back({0}); // command 54 reset acknowledgement.
+    preview_io.incoming.push_back({0}); // Companion accepts command 3.
     preview_ui.key(UiKey::Send);
     assert(preview_ui.messages().back().outgoing &&
            preview_ui.messages().back().state == "Accepted");
@@ -3110,6 +3350,7 @@ int main(int argc, char** argv) {
            reply_ui.editorCursorPosition() == 11);
     assert(saveSimulatorScreenshot(out + "/stage4-channel-reply-320x170.ppm"));
     reply_io.incoming.push_back({0});
+    reply_io.incoming.push_back({0});
     reply_ui.key(UiKey::Send);
     assert(!reply_ui.composerFocused());
     assert(reply_ui.messages().back().outgoing);
@@ -3120,6 +3361,7 @@ int main(int argc, char** argv) {
     reply_ui.key(UiKey::Tab);
     for (const char ch : std::string("@[CardputerZero]"))
       reply_ui.text(static_cast<uint8_t>(ch));
+    reply_io.incoming.push_back({0});
     reply_io.incoming.push_back({0});
     reply_ui.key(UiKey::Send);
     assert(!reply_ui.messageMentionsLocalName(reply_ui.messages().size() - 1));
@@ -3221,6 +3463,7 @@ int main(int argc, char** argv) {
     draft_ui.key(UiKey::Enter);
     assert(draft_ui.draft() == "@[Bender] Bender reply");
     draft_io.incoming.push_back({0});
+    draft_io.incoming.push_back({0});
     draft_ui.key(UiKey::Send);
     assert(!draft_ui.composerFocused());
     assert(draft_ui.messages().back().text == "@[Bender] Bender reply");
@@ -3262,8 +3505,10 @@ int main(int argc, char** argv) {
     limit_ui.key(UiKey::Backspace);
     assert(limit_ui.messagePayloadByteCount() == 160);
     limit_io.incoming.push_back({0});
+    limit_io.incoming.push_back({0});
     limit_ui.key(UiKey::Send);
-    assert(limit_io.outgoing.size() == sends_before_block + 1);
+    assert(limit_io.outgoing.size() == sends_before_block + 2);
+    assert(limit_io.outgoing[sends_before_block] == std::vector<uint8_t>({54, 0}));
     assert(limit_io.outgoing.back()[0] == 3);
   }
 
@@ -3346,13 +3591,14 @@ int main(int argc, char** argv) {
   assert(EvdevKeyboard::keyEvent(KEY_ENTER, 2, true, true, ui));
   assert(io.outgoing.size() == failed_send_count);
   assert(ui.draft() == "hi");
-  assert(ui.status().find("Send failed") != std::string::npos);
+  assert(ui.status().find("Scope setup failed") != std::string::npos);
   assert(ui.composerFocused());
   io.send_enabled = true;
 
   // An official RESP_CODE_OK means the Companion accepted the command. It
   // does not establish RF delivery, so the UI uses that exact status.
-  io.incoming.push_back({0});
+  io.incoming.push_back({0}); // command 54 reset.
+  io.incoming.push_back({0}); // command 3 accepted.
   assert(EvdevKeyboard::keyEvent(KEY_ENTER, 1, true, true, ui));
   const size_t accepted_send_count = io.outgoing.size();
   assert(EvdevKeyboard::keyEvent(KEY_ENTER, 2, true, true, ui));
@@ -3360,8 +3606,7 @@ int main(int argc, char** argv) {
   assert(ui.draft().empty());
   assert(!ui.composerFocused());
   assert(ui.status() == "TCP connected");
-  assert(ui.messages().size() == 2 && ui.messages()[0].state == "Failed" &&
-         ui.messages()[1].state == "Accepted");
+  assert(ui.messages().size() == 1 && ui.messages()[0].state == "Accepted");
   assert(saveSimulatorScreenshot(out + "/channel-accepted-no-indicator-320x170.ppm"));
   assert(io.outgoing.back()[0] == 3 && io.outgoing.back()[1] == 0 && io.outgoing.back()[2] == 2);
 
@@ -3375,7 +3620,7 @@ int main(int argc, char** argv) {
   io.incoming.push_back({10});
   ui.pollCompanion(10);
   assert(io.outgoing.back() == std::vector<uint8_t>({10}));
-  assert(ui.messages().size() == 3 && ui.messages().back().text == "ok");
+  assert(ui.messages().size() == 2 && ui.messages().back().text == "ok");
   assert(ui.messages().back().state.empty());
   assert(saveSimulatorScreenshot(out + "/received.ppm"));
   if (ui.composerFocused()) ui.key(UiKey::Back);
@@ -3391,13 +3636,13 @@ int main(int argc, char** argv) {
   }
   io.incoming.push_back({10});
   ui.pollCompanion(10);
-  assert(ui.messages().size() == 8 && ui.messageOffset() == 4);
-  assert(ui.selectedMessage() == 7);
+  assert(ui.messages().size() == 7 && ui.messageOffset() == 3);
+  assert(ui.selectedMessage() == 6);
   assert(ui.selectedMessage() >= ui.messageOffset() &&
          ui.selectedMessage() < ui.messageOffset() + 4);
   if (ui.composerFocused()) ui.key(UiKey::Back);
   ui.key(UiKey::Up);
-  assert(ui.selectedMessage() == 6 && ui.messageOffset() == 4);
+  assert(ui.selectedMessage() == 5 && ui.messageOffset() == 3);
   assert(ui.selectedMessage() >= ui.messageOffset() &&
          ui.selectedMessage() < ui.messageOffset() + 4);
   ui.key(UiKey::Tab); // compose from any reading position
@@ -3412,7 +3657,7 @@ int main(int argc, char** argv) {
          ui.messageOffset() == composing_offset);
   ui.key(UiKey::Back);
   assert(!ui.composerFocused());
-  assert(ui.selectedMessage() == 6 && ui.messageOffset() == 4);
+  assert(ui.selectedMessage() == 5 && ui.messageOffset() == 3);
   assert(saveSimulatorScreenshot(out + "/conversation-list-focused.ppm"));
   ui.key(UiKey::Enter); // open selected message in full view
   assert(ui.messageDetailOpen());
@@ -3422,9 +3667,9 @@ int main(int argc, char** argv) {
   ui.key(UiKey::Back);
   assert(ui.messageDetailOpen() && !ui.composerFocused());
   ui.key(UiKey::Back);
-  assert(!ui.messageDetailOpen() && !ui.composerFocused() && ui.selectedMessage() == 6);
+  assert(!ui.messageDetailOpen() && !ui.composerFocused() && ui.selectedMessage() == 5);
   ui.key(UiKey::Down);
-  assert(ui.selectedMessage() == 7 && ui.messageOffset() == 4);
+  assert(ui.selectedMessage() == 6 && ui.messageOffset() == 3);
   {
     EvdevKeyboard physical_events;
     assert(physical_events.dispatchKeyEvent(KEY_ENTER, 1, false, false, ui));
@@ -3439,10 +3684,10 @@ int main(int argc, char** argv) {
     assert(ui.messageDetailOpen() && !ui.composerFocused());
     ui.key(UiKey::Back);
     ui.key(UiKey::Up);
-    assert(ui.selectedMessage() == 6);
+  assert(ui.selectedMessage() == 5);
   }
   ui.key(UiKey::Down);
-  assert(ui.selectedMessage() == 7);
+  assert(ui.selectedMessage() == 6);
 
   // An application error response also preserves the draft.
   ui.setConnectionError("TCP connection failed: Connection refused");
@@ -3452,6 +3697,7 @@ int main(int argc, char** argv) {
   const size_t selection_before_failed_send = ui.selectedMessage();
   const size_t offset_before_failed_send = ui.messageOffset();
   ui.text('x');
+  io.incoming.push_back({0});
   io.incoming.push_back(err(2));
   ui.key(UiKey::Send);
   assert(ui.draft() == "x" && ui.composerFocused() &&
@@ -3463,6 +3709,7 @@ int main(int argc, char** argv) {
 
   // Service menu keeps Start/Stop now separate from boot enablement and
   // exposes actions as fixed intents for the user-systemd controller.
+  ui.key(UiKey::Back); // S opens channel settings while a channel is active; return to the list for Setup.
   ui.key(UiKey::Service);
   assert(ui.screen() == UiScreen::Service);
   ui.setServiceState("Stopped", false, false, false);
@@ -3531,10 +3778,12 @@ int main(int argc, char** argv) {
   ui.key(UiKey::Back);
   assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 7);
   ui.key(UiKey::Back);
+  ui.key(UiKey::Enter); // Reopen the channel from the list.
   assert(ui.screen() == UiScreen::Conversation);
 
   // Service screen navigation exposes the saved layout without changing the
   // existing display-sleep row or the service start/autostart intents.
+  ui.key(UiKey::Back);
   ui.key(UiKey::Service);
   for (int i = 0; i < 4; ++i) ui.key(UiKey::Down); // Keyboard row.
   ui.key(UiKey::Enter);
@@ -3550,6 +3799,7 @@ int main(int argc, char** argv) {
   assert(ui.screen() == UiScreen::About);
   ui.key(UiKey::Back);
   ui.key(UiKey::Back);
+  ui.key(UiKey::Enter);
   assert(ui.screen() == UiScreen::Conversation);
 
   // Polish Alt chords produce Unicode codepoints, do not move the message
@@ -3732,6 +3982,7 @@ int main(int argc, char** argv) {
            editor.messageOffset() == offset_before);
     editor.key(UiKey::Tab);
     editor_io.send_enabled = true;
+    editor_io.incoming.push_back({0});
     editor_io.incoming.push_back({0});
     editor.key(UiKey::Send);
     assert(!editor.composerFocused() && editor.draft().empty());
@@ -3934,11 +4185,15 @@ int main(int argc, char** argv) {
       {&lv_font_montserrat_12, &lv_font_polish_12},
       {&lv_font_montserrat_14, &lv_font_polish_14},
       {&lv_font_montserrat_16, &lv_font_polish_16},
+      {&lv_font_montserrat_22, &lv_font_polish_22},
     };
     for (const auto& pair : fonts) {
+      lv_font_t notification_font = *pair.first;
+      if (pair.second == &lv_font_polish_22) notification_font.fallback = pair.second;
       for (uint32_t letter : polish_letters) {
         lv_font_glyph_dsc_t glyph{};
-        assert(lv_font_get_glyph_dsc(pair.first, &glyph, letter, 0));
+        assert(lv_font_get_glyph_dsc(pair.second == &lv_font_polish_22
+            ? &notification_font : pair.first, &glyph, letter, 0));
         assert(glyph.resolved_font == pair.second);
       }
     }
@@ -3953,17 +4208,22 @@ int main(int argc, char** argv) {
       {&lv_font_montserrat_12, &lv_font_cyrillic_12},
       {&lv_font_montserrat_14, &lv_font_cyrillic_14},
       {&lv_font_montserrat_16, &lv_font_cyrillic_16},
+      {&lv_font_montserrat_22, &lv_font_cyrillic_22},
     };
     for (const auto& pair : cyrillic_fonts) {
+      lv_font_t notification_font = *pair.first;
+      if (pair.second == &lv_font_cyrillic_22) notification_font.fallback = pair.second;
       for (uint32_t letter : cyrillic_letters) {
         lv_font_glyph_dsc_t glyph{};
-        assert(lv_font_get_glyph_dsc(pair.first, &glyph, letter, 0));
+        assert(lv_font_get_glyph_dsc(pair.second == &lv_font_cyrillic_22
+            ? &notification_font : pair.first, &glyph, letter, 0));
         assert(glyph.resolved_font == pair.second);
       }
       // U+00B7 appears in the representative mixed-language name and is not
       // part of the older Montserrat built-in range.
       lv_font_glyph_dsc_t middle_dot{};
-      assert(lv_font_get_glyph_dsc(pair.first, &middle_dot, 0x00b7, 0));
+      assert(lv_font_get_glyph_dsc(pair.second == &lv_font_cyrillic_22
+          ? &notification_font : pair.first, &middle_dot, 0x00b7, 0));
       assert(middle_dot.resolved_font == pair.second);
     }
     for (uint32_t cp : {0x0401u, 0x0451u, 0x0406u, 0x0456u, 0x0407u, 0x0457u,
@@ -3980,15 +4240,23 @@ int main(int argc, char** argv) {
       {&lv_font_montserrat_12, &lv_font_emoji_12},
       {&lv_font_montserrat_14, &lv_font_emoji_14},
       {&lv_font_montserrat_16, &lv_font_emoji_16},
+      {&lv_font_montserrat_22, &lv_font_emoji_22},
     };
     for (const auto& pair : emoji_fonts) {
+      lv_font_t parent_font = *pair.first;
+      parent_font.fallback = pair.second;
       lv_font_glyph_dsc_t glyph{};
-      assert(lv_font_get_glyph_dsc(pair.first, &glyph, 0x1F6B6, 0)); // walking person
+      assert(lv_font_get_glyph_dsc(&parent_font, &glyph, 0x1F6B6, 0)); // walking person
       assert(glyph.resolved_font == pair.second && glyph.format == LV_FONT_GLYPH_FORMAT_IMAGE);
-      assert(lv_font_get_glyph_dsc(pair.first, &glyph, 0x2600, 0)); // sun in ☀️
+      assert(lv_font_get_glyph_dsc(&parent_font, &glyph, 0x2600, 0)); // sun in ☀️
       assert(glyph.resolved_font == pair.second && glyph.format == LV_FONT_GLYPH_FORMAT_IMAGE);
-      assert(lv_font_get_glyph_dsc(pair.first, &glyph, 0xFE0F, 0)); // variation selector has no box
+      assert(lv_font_get_glyph_dsc(&parent_font, &glyph, 0xFE0F, 0)); // variation selector has no box
       assert(glyph.resolved_font == pair.second && glyph.format == LV_FONT_GLYPH_FORMAT_NONE && glyph.adv_w == 0);
+      if (pair.second == &lv_font_emoji_22) {
+        assert(lv_font_get_glyph_dsc(&parent_font, &glyph, 0x1F4E1, 0)); // satellite antenna
+        assert(glyph.resolved_font == pair.second && glyph.format == LV_FONT_GLYPH_FORMAT_IMAGE);
+        assert(glyph.box_w == 22 && glyph.box_h == 22);
+      }
     }
     assert(emojiDisplayText("🇵🇱") == "\xF3\xB0\x86\x91"); // flag glyph codepoint U+F0191
     assert(emojiDisplayText("Dzień dobry ☀️ 🇵🇱") == "Dzień dobry ☀️ \xF3\xB0\x86\x91");
@@ -4223,6 +4491,9 @@ int main(int argc, char** argv) {
     prototype_io.incoming.push_back({10});
     prototype.pollCompanion(1);
     assert(prototype.messages().size() == 11);
+    assert(prototype.incomingNotificationActive());
+    assert(prototype.selectedMessage() == reading_row && prototype.messageOffset() == reading_offset);
+    prototype.key(UiKey::Back); // Dismiss without disturbing the parked reading position.
     assert(prototype.selectedMessage() == reading_row && prototype.messageOffset() == reading_offset);
     assert(EvdevKeyboard::keyEvent(KEY_X, 1, false, false, prototype));
     assert(prototype.selectedMessage() == 9);
@@ -4257,6 +4528,10 @@ int main(int argc, char** argv) {
     prototype.pollCompanion(1);
     assert(prototype.draft() == "fxzc" && prototype.selectedMessage() == editing_row &&
            prototype.messageOffset() == editing_offset);
+    assert(prototype.incomingNotificationActive());
+    prototype.key(UiKey::Back); // The editor resumes only after explicit dismissal.
+    assert(prototype.draft() == "fxzc" && prototype.composerFocused());
+    prototype_io.incoming.push_back({0});
     prototype_io.incoming.push_back({0});
     prototype.key(UiKey::Send);
     assert(prototype.messages().back().outgoing && prototype.messages().back().state == "Accepted");
@@ -4388,7 +4663,8 @@ int main(int argc, char** argv) {
     history_ui.key(UiKey::Enter); // open the channel
     history_ui.key(UiKey::Tab); // compose while preserving reading position
     for (char c : std::string("accepted")) history_ui.text(static_cast<uint32_t>(c));
-    history_io.incoming.push_back({0}); // official RESP_CODE_OK
+    history_io.incoming.push_back({0}); // command 54 reset acknowledgement.
+    history_io.incoming.push_back({0}); // official command 3 RESP_CODE_OK
     history_ui.key(UiKey::Send);
     assert(history_ui.messages().size() == 3 && history_ui.messages().back().state == "Accepted");
     assert(!history_ui.composerFocused());
@@ -4827,6 +5103,103 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Live message notifications preserve the exact view and target the first
+  // stored record in a burst. Startup/reconnect sync remains notification-free.
+  {
+    const std::string notify_dir = out + "/incoming-notification-tests";
+    std::filesystem::remove_all(notify_dir);
+    std::filesystem::create_directories(notify_dir);
+    FakeTransport notify_io;
+    CompanionTools notify_client(notify_io);
+    const std::string long_polish_preview =
+        "To jest bardzo długa wiadomość, która powinna zawinąć się i zostać "
+        "czytelnie skrócona na małym ekranie Cardputer Zero.";
+    const std::string cyrillic_preview =
+        "UA: Її Ґґ Єє Іі · BY: Ўў · RU: Ёё. Кириллица.";
+    CompanionUi notify_ui(notify_client,
+        {{0, "Public", std::vector<uint8_t>(16, 0x31)},
+         {1, "#testy", std::vector<uint8_t>(16, 0x32)}}, notify_dir, identity_a);
+    notify_io.incoming = {{0x83},
+        queueMessage(0, 1700100001, cyrillic_preview),
+        queueMessage(0, 1700100002, long_polish_preview), {10}};
+    notify_ui.pollCompanion(1);
+    assert(notify_ui.incomingNotificationActive());
+    assert(notify_ui.incomingNotificationBurstCountForTest() == 1);
+    assert(notify_ui.incomingNotificationMessageIndexForTest() == 0);
+    assert(notify_ui.incomingNotificationTitleForTest() == "Public");
+    assert(notify_ui.incomingNotificationPreviewForTest() ==
+           cyrillic_preview);
+    assert(notify_ui.unreadCount(0) == 2);
+    assert(saveSimulatorScreenshot(out + "/incoming-notification-burst-320x170.ppm"));
+
+    // Enter opens the exact first message in the burst. Esc returns to the
+    // prior list selection, while normal opening clears that channel's unread.
+    notify_ui.key(UiKey::Enter);
+    assert(!notify_ui.incomingNotificationActive());
+    assert(notify_ui.screen() == UiScreen::Conversation &&
+           notify_ui.messageDetailOpen() && notify_ui.selectedMessage() == 0);
+    assert(notify_ui.messages()[notify_ui.selectedMessage()].text ==
+           cyrillic_preview);
+    assert(notify_ui.unreadCount(0) == 0);
+    notify_ui.key(UiKey::Back);
+    assert(notify_ui.screen() == UiScreen::Channels && notify_ui.selectedChannel() == 0);
+
+    // An ignored popup expires without opening the conversation or changing
+    // unread state. The saved screen and selection remain untouched.
+    notify_io.incoming = {{0x83}, queueMessage(0, 1700100003, "Ignored stays unread."), {10}};
+    notify_ui.pollCompanion(1);
+    assert(notify_ui.incomingNotificationActive() && notify_ui.unreadCount(0) == 1);
+    notify_ui.expireIncomingNotificationForTest();
+    assert(!notify_ui.incomingNotificationActive() &&
+           notify_ui.screen() == UiScreen::Channels && notify_ui.unreadCount(0) == 1);
+
+    // At the visible tail, a live message is already shown and skips the
+    // popup. Scrolling back makes the next message eligible. Existing unread
+    // behavior treats a message in the open channel as read even when scrolled
+    // back; notifications do not redesign that accounting.
+    notify_ui.key(UiKey::Enter);
+    assert(notify_ui.screen() == UiScreen::Conversation && notify_ui.unreadCount(0) == 0);
+    notify_io.incoming = {{0x83}, queueMessage(0, 1700100004, "Visible at tail."), {10}};
+    notify_ui.pollCompanion(1);
+    assert(!notify_ui.incomingNotificationActive() && notify_ui.selectedMessage() == 3);
+    notify_ui.key(UiKey::Up);
+    const size_t selected_while_reading_back = notify_ui.selectedMessage();
+    notify_io.incoming = {{0x83}, queueMessage(0, 1700100005, "Arrived while reading older messages."), {10}};
+    notify_ui.pollCompanion(1);
+    assert(notify_ui.incomingNotificationActive());
+    assert(notify_ui.selectedMessage() == selected_while_reading_back);
+    assert(notify_ui.unreadCount(0) == 0);
+    notify_ui.key(UiKey::Back);
+    assert(notify_ui.selectedMessage() == selected_while_reading_back);
+  }
+
+  // A live DM gets the same popup and stable target as a channel message.
+  {
+    const std::string dm_notify_dir = out + "/incoming-dm-notification-test";
+    std::filesystem::remove_all(dm_notify_dir);
+    std::vector<uint8_t> peer_key(32, 0x6d);
+    Contact peer;
+    peer.name = "BIA-Sts";
+    peer.type = 1;
+    peer.public_key = hex(peer_key.data(), peer_key.size());
+    FakeTransport dm_notify_io;
+    CompanionTools dm_notify_client(dm_notify_io);
+    CompanionUi dm_notify_ui(dm_notify_client,
+        {{0, "Public", std::vector<uint8_t>(16, 0x31)}}, dm_notify_dir, identity_a);
+    dm_notify_ui.setContacts({peer});
+    dm_notify_io.incoming = {{0x83}, directQueueFrame(peer_key, 1700200001,
+                                                      "DM preview for the popup."), {10}};
+    dm_notify_ui.pollCompanion(1);
+    assert(dm_notify_ui.incomingNotificationActive());
+    assert(dm_notify_ui.incomingNotificationTitleForTest() == "BIA-Sts");
+    dm_notify_ui.key(UiKey::Enter);
+    assert(dm_notify_ui.screen() == UiScreen::Conversation &&
+           dm_notify_ui.messageDetailOpen() && dm_notify_ui.selectedMessage() == 0);
+    assert(dm_notify_ui.messages()[0].text == "DM preview for the popup.");
+    dm_notify_ui.key(UiKey::Back);
+    assert(dm_notify_ui.screen() == UiScreen::Channels);
+  }
+
   // Display sleep uses the documented brightness sysfs interface, persists
   // the selected timeout, wakes on input or an incoming message, and consumes
   // every key in the wake gesture through its release.
@@ -4843,14 +5216,65 @@ int main(int argc, char** argv) {
     DisplaySleepControl restored(brightness_path, timeout_path);
     assert(restored.initialize(setting_error) && restored.timeoutSeconds() == 10);
 
+    // An asleep display must notify even when this same channel is open at
+    // its tail. Capture the old sleep state before activity wakes the panel.
+    FakeTransport tail_io;
+    CompanionTools tail_client(tail_io);
+    const std::string tail_state = out + "/sleep-tail-ui";
+    std::filesystem::remove_all(tail_state);
+    CompanionUi tail_ui(tail_client, {{0, "Public"}}, tail_state, identity_a);
+    tail_ui.key(UiKey::Enter);
+    assert(tail_ui.screen() == UiScreen::Conversation);
+    tail_io.incoming = {queueMessage(0, 5089, "Existing tail message"), {10}};
+    tail_ui.syncQueuedMessages();
+    assert(tail_ui.messages().size() == 1 && tail_ui.selectedMessage() == 0);
+    tail_ui.setIncomingMessageActivityCallback([&sleep](const char*) {
+      const bool was_asleep = sleep.sleeping();
+      sleep.activity();
+      return was_asleep;
+    });
+    const auto tail_asleep_at = DisplaySleepControl::Clock::now();
+    sleep.activity(tail_asleep_at);
+    assert(sleep.poll(tail_asleep_at + std::chrono::seconds(10)) && sleep.sleeping());
+    tail_io.incoming = {{0x83}, queueMessage(0, 5090, "Wake at visible tail"), {10}};
+    const auto notification_started = DisplaySleepControl::Clock::now();
+    tail_ui.pollCompanion(1);
+    assert(!sleep.sleeping() && tail_ui.incomingNotificationActive());
+    const auto notification_checked = DisplaySleepControl::Clock::now();
+    const auto notification_deadline = tail_ui.incomingNotificationDeadlineForTest();
+    assert(notification_deadline - notification_started > std::chrono::seconds(9));
+    assert(notification_deadline - notification_checked <= std::chrono::seconds(10));
+    tail_ui.expireIncomingNotificationForTest();
+    assert(!tail_ui.incomingNotificationActive());
+
+    // Once awake and still following the same channel's newest message, the
+    // next live arrival is already visible and remains popup-free.
+    tail_ui.key(UiKey::Down);
+    assert(tail_ui.selectedMessage() == 1);
+    tail_io.incoming = {{0x83}, queueMessage(0, 5091, "Awake at visible tail"), {10}};
+    tail_ui.pollCompanion(1);
+    assert(!tail_ui.incomingNotificationActive() && tail_ui.selectedMessage() == 2);
+
+    // Reconnect/backfill while asleep updates history without a popup or wake.
+    const auto tail_backfill_asleep_at = DisplaySleepControl::Clock::now();
+    sleep.activity(tail_backfill_asleep_at);
+    assert(sleep.poll(tail_backfill_asleep_at + std::chrono::seconds(10)) && sleep.sleeping());
+    tail_io.incoming = {queueMessage(0, 5092, "Backfill stays quiet"), {10}};
+    tail_ui.syncQueuedMessages();
+    assert(sleep.sleeping() && !tail_ui.incomingNotificationActive());
+
     FakeTransport sleep_io;
     CompanionTools sleep_client(sleep_io);
     std::filesystem::remove_all(out + "/sleep-ui");
     CompanionUi sleep_ui(sleep_client, {{0, "Public"}}, out + "/sleep-ui", identity_a);
     sleep_ui.key(UiKey::Enter);
     sleep_ui.key(UiKey::Tab);
-    sleep_ui.text('d');
-    sleep_ui.setIncomingMessageActivityCallback([&sleep](const char*) { sleep.activity(); });
+    for (char ch : std::string("draft")) sleep_ui.text(static_cast<uint32_t>(ch));
+    sleep_ui.setIncomingMessageActivityCallback([&sleep](const char*) {
+      const bool asleep = sleep.sleeping();
+      sleep.activity();
+      return asleep;
+    });
     const auto start = DisplaySleepControl::Clock::now();
     sleep.activity(start);
     assert(!sleep.poll(start + std::chrono::seconds(9)));
@@ -4878,19 +5302,42 @@ int main(int argc, char** argv) {
     assert(sleep_keyboard.dispatchKeyEvent(KEY_ENTER, 2, true, true, sleep_ui, false, &sleep));
     assert(sleep_keyboard.dispatchKeyEvent(KEY_ENTER, 0, true, true, sleep_ui, false, &sleep));
     assert(sleep_keyboard.dispatchKeyEvent(KEY_LEFTSHIFT, 0, false, true, sleep_ui, false, &sleep));
-    assert(sleep_ui.composerFocused() && sleep_ui.draft() == "d");
+    assert(sleep_ui.composerFocused() && sleep_ui.draft() == "draft");
     assert(sleep_io.outgoing.size() == writes_before_wake);
     { std::ifstream brightness(brightness_path); int value = -1; brightness >> value; assert(value == 42); }
-
-    // A queued channel message wakes the display and preserves the current
-    // conversation/editor state; it also restarts the idle timer while awake.
     sleep.activity();
-    const auto before_message_sleep = DisplaySleepControl::Clock::now();
-    assert(sleep.poll(before_message_sleep + std::chrono::seconds(10)));
-    sleep_io.incoming = {queueMessage(0, 5100, "wake from message"), {10}};
+    assert(sleep.poll(DisplaySleepControl::Clock::now() + std::chrono::seconds(10)));
+
+    // Startup/reconnect backfill remains unread but does not wake the display
+    // or create a live notification.
+    sleep_io.incoming = {queueMessage(0, 5099, "queued while asleep"), {10}};
     sleep_ui.syncQueuedMessages();
-    assert(!sleep.sleeping() && sleep_ui.messages().size() == 1);
-    assert(sleep_ui.composerFocused() && sleep_ui.draft() == "d");
+    assert(sleep.sleeping() && !sleep_ui.incomingNotificationActive());
+    assert(sleep_ui.messages().size() == 1);
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_LEFT, 1, false, true, sleep_ui));
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_LEFT, 0, false, true, sleep_ui));
+    const size_t cursor_before_notification = sleep_ui.composerCursorForTest();
+
+    // A live push while editing wakes the display and shows a modal popup
+    // without changing the saved draft or allowing text keys through.
+    sleep_io.incoming = {{0x83}, queueMessage(0, 5100,
+        "Dostałeś 📡 długą wiadomość. Sprawdź ją. Potem otwórz szczegóły i odpowiedz, gdy będziesz mieć chwilę."), {10}};
+    sleep_ui.pollCompanion(1);
+    assert(!sleep.sleeping() && sleep_ui.incomingNotificationActive());
+    assert(sleep_ui.messages().size() == 2);
+    assert(sleep_ui.composerFocused() && sleep_ui.draft() == "draft");
+    const std::string notification_shot = out + "/incoming-notification-single-320x170.ppm";
+    assert(saveSimulatorScreenshot(notification_shot));
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_A, 1, false, true, sleep_ui));
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_A, 0, false, true, sleep_ui));
+    assert(sleep_ui.draft() == "draft");
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_ENTER, 1, false, true, sleep_ui));
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_ENTER, 0, false, true, sleep_ui));
+    assert(sleep_ui.messageDetailOpen() && sleep_ui.selectedMessage() == 1);
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_ESC, 1, false, true, sleep_ui));
+    assert(sleep_keyboard.dispatchKeyEvent(KEY_ESC, 0, false, true, sleep_ui));
+    assert(sleep_ui.composerFocused() && sleep_ui.draft() == "draft");
+    assert(sleep_ui.composerCursorForTest() == cursor_before_notification);
     const auto after_message = DisplaySleepControl::Clock::now();
     assert(!sleep.poll(after_message + std::chrono::seconds(9)));
     assert(sleep.poll(after_message + std::chrono::seconds(10)));
@@ -4918,14 +5365,19 @@ int main(int argc, char** argv) {
     dm_sleep_ui.setContacts({sleep_peer});
     dm_sleep_ui.key(UiKey::Right);
     dm_sleep_ui.key(UiKey::Enter);
-    dm_sleep_ui.setIncomingMessageActivityCallback([&sleep](const char*) { sleep.activity(); });
+    dm_sleep_ui.setIncomingMessageActivityCallback([&sleep](const char*) {
+      const bool asleep = sleep.sleeping();
+      sleep.activity();
+      return asleep;
+    });
     sleep.setTimeoutSeconds(10, setting_error);
     const auto dm_sleep_start = DisplaySleepControl::Clock::now();
     sleep.activity(dm_sleep_start);
     assert(sleep.poll(dm_sleep_start + std::chrono::seconds(10)));
     dm_sleep_io.incoming = {{0x83}, directQueueFrame(sleep_peer_key, 5200, "direct wake"), {10}};
-    dm_sleep_ui.syncQueuedMessages();
-    assert(!sleep.sleeping() && dm_sleep_ui.messages().size() == 1);
+    dm_sleep_ui.pollCompanion(1);
+    assert(!sleep.sleeping() && dm_sleep_ui.incomingNotificationActive());
+    assert(dm_sleep_ui.messages().size() == 1);
     assert(dm_sleep_ui.messages()[0].text == "direct wake");
 
     // External backlight changes are an optional diagnostic path, not normal
@@ -6304,7 +6756,7 @@ int main(int argc, char** argv) {
     assert(appReleaseInfo("v1.19.0-gui0.2.1-pkg1").companion_version == "1.19.0");
     assert(appReleaseInfo("v1.19.0-gui0.3.0-pkg1").companion_version == "1.19.0");
     assert(appReleaseInfo("v1.19.0-cardputer-zero.7").companion_version == "1.19.0");
-    assert(appGuiVersion() == "0.3.1");
+    assert(appGuiVersion() == "0.3.3");
     assert(uiDictionariesHaveSameKeys());
     auto render_about = [&](UiLanguage language, const std::string& suffix) {
       const std::string state = out + "/about-version-" + suffix;
@@ -6315,7 +6767,7 @@ int main(int argc, char** argv) {
       FakeTransport io;
       CompanionTools tools(io);
       CompanionUi ui(tools, {{0, "Public"}}, state, identity_a);
-      ui.setAppVersionForTest("v1.19.0-gui0.3.1");
+      ui.setAppVersionForTest("v1.19.0-gui0.3.3");
       ui.setStatusHeaderForTest({"12:34", 77, false, true});
       ui.key(UiKey::Right); ui.key(UiKey::Right); ui.key(UiKey::Right); // Setup
       for (int i = 0; i < 7; ++i) ui.key(UiKey::Down); // About
@@ -6368,6 +6820,8 @@ int main(int argc, char** argv) {
     assert(messages.size() == 1 && messages[0].scope == "received-scope" &&
            messages[0].path_len == 0x46 && messages[0].has_route &&
            messages[0].route_path_len == 0x46 && messages[0].hop_hashes == hop_hashes);
+    assert(ui.incomingNotificationActive());
+    ui.key(UiKey::Back);
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen());
     const size_t selected_message = ui.selectedMessage();

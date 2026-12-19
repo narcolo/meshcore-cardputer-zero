@@ -3,6 +3,7 @@
 #include "CompanionTools.h"
 #include "AppVersion.h"
 #include "ChannelHistoryStore.h"
+#include "ChannelRegionStore.h"
 #include "ChannelMentions.h"
 #include "ChannelMessageScope.h"
 #include "CompactStatusHeader.h"
@@ -20,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -32,7 +34,8 @@ enum class UiScreen { Channels, ChannelManagement, Contacts, Tools, RepeaterDisc
                       RepeaterStatus, RepeaterNeighbours, GnssStatus, SharePositionDestinations,
                       SharePositionConfirm, SharePositionWaiting, SharePositionResult,
                       AdvertLocationChoice, AdvertLocationWaiting, AdvertLocationFallback,
-                      Conversation, Service, CompanionMenu, GpsMenu,
+                      Conversation, ChannelSettings, ChannelRegionPicker,
+                      Service, CompanionMenu, GpsMenu,
                       RadioSetupMenu, RadioProfileOptions,
                       RadioSetupName, RadioSetupProfiles,
                       RadioSetupPathHash, RadioSetupScope, RadioScopeRemoveConfirm, RadioSetupManualScope,
@@ -45,6 +48,15 @@ enum class ServiceAction { None, Start, Stop, Enable, Disable };
 enum class RepeaterDiscoveryState { Idle, Scanning, Results, NoReplies, CommandError };
 enum class ChannelManagementState { AddTypeChoice, NameEntry, PrivateKeyChoice,
                                    SharedKeyEntry, GeneratedKey, RemoveConfirm, Notice };
+
+struct IncomingMessageTarget {
+  bool direct = false;
+  uint8_t channel_index = 0;
+  std::string contact_public_key;
+  size_t message_index = 0;
+  std::string title;
+  std::string preview;
+};
 
 struct UiMessage {
   std::string text;
@@ -148,8 +160,34 @@ class CompanionUi {
   }
   const std::optional<GnssStatus>& gnssStatusForTest() const { return gnss_status_; }
   const std::string& toolsResultForTest() const { return tools_result_key_; }
-  void setIncomingMessageActivityCallback(std::function<void(const char*)> callback) {
+  // Returns whether the display was asleep before the callback handled activity.
+  void setIncomingMessageActivityCallback(std::function<bool(const char*)> callback) {
     incoming_message_activity_ = std::move(callback);
+  }
+  void setIncomingMessageWakeCallback(std::function<bool(const char*)> callback) {
+    setIncomingMessageActivityCallback(std::move(callback));
+  }
+  bool incomingNotificationActive() const { return incoming_notification_.has_value(); }
+  bool incomingNotificationActiveForTest() const { return incoming_notification_.has_value(); }
+  std::chrono::steady_clock::time_point incomingNotificationDeadlineForTest() const {
+    return incoming_notification_deadline_;
+  }
+  size_t incomingNotificationBurstCountForTest() const { return incoming_notification_burst_count_; }
+  size_t incomingNotificationMessageIndexForTest() const {
+    return incoming_notification_ ? incoming_notification_->message_index : 0;
+  }
+  size_t composerCursorForTest() const {
+    return textarea_ ? static_cast<size_t>(lv_textarea_get_cursor_pos(textarea_)) : 0;
+  }
+  const std::string& incomingNotificationTitleForTest() const {
+    return incoming_notification_title_for_test_;
+  }
+  const std::string& incomingNotificationPreviewForTest() const {
+    return incoming_notification_preview_for_test_;
+  }
+  void expireIncomingNotificationForTest() {
+    incoming_notification_deadline_ = std::chrono::steady_clock::now();
+    pollCompanion(0);
   }
   bool composerFocused() const { return composer_focused_; }
   const std::string& loginStatus() const { return login_status_; }
@@ -187,6 +225,14 @@ class CompanionUi {
   const std::vector<Contact>& contacts() const { return contacts_; }
   size_t messageOffset() const { return message_offset_; }
   const std::string& statusForTest() const { return status_; }
+  std::string channelRegionForTest(size_t index) const;
+  bool channelRegionMissingForTest(size_t index) const;
+  std::string effectiveChannelRegionForTest() const;
+  std::string headerRegionForTest() const;
+  size_t channelRegionPickerSelectionForTest() const { return channel_region_selection_; }
+  bool composerFocusedForTest() const { return composer_focused_; }
+  size_t channelHistoryMessageCountForTest() const { return messageCount(); }
+  const std::string& draftForTest() const { return draft_; }
   size_t selectedMessage() const { return selected_message_; }
   bool messageDetailOpen() const { return message_detail_open_; }
   bool detailHintVisible() const { return detail_hint_visible_; }
@@ -342,6 +388,8 @@ class CompanionUi {
   void renderAdvertLocationWaiting();
   void renderAdvertLocationFallback();
   void renderConversation();
+  void renderChannelSettings();
+  void renderChannelRegionPicker();
   void renderMessageRoute();
   void renderService();
   void renderCompanionMenu();
@@ -371,6 +419,12 @@ class CompanionUi {
   void handleRadioScopeResponse(const Event& event);
   void openRadioScopeManager(bool standalone);
   bool refreshActiveFloodScope(std::string& error);
+  std::string channelRegionIdentity(const Channel& channel) const;
+  std::string selectedChannelRegion() const;
+  std::string effectiveSelectedChannelRegion() const;
+  bool channelRegionMissing() const;
+  bool setOutgoingScopeForChannel(uint8_t channel_slot, std::string& error);
+  void selectChannelRegion(size_t selection);
   bool activateKnownScope(const KnownFloodScope& scope);
   void removeSelectedKnownScope();
   void beginRemoveKnownScope();
@@ -429,8 +483,14 @@ class CompanionUi {
   void sendAdvertWithLocation(const std::optional<std::pair<double, double>>& location);
   void saveLoginAfterSuccess();
   void sendDraft();
-  void drainIncomingQueue();
-  void appendIncoming(const IncomingMessage& message);
+  void drainIncomingQueue(bool live_arrival = false);
+  void appendIncoming(const IncomingMessage& message, bool live_arrival = false);
+  void addIncomingNotification(const IncomingMessageTarget& target, bool eligible);
+  void captureNotificationReturnState();
+  void dismissIncomingNotification();
+  void openIncomingNotificationMessage();
+  void restoreNotificationReturnState();
+  void renderIncomingNotification();
   void sortContactsByActivity(const std::string& preserve_public_key = {},
                               bool capture_current_selection = true);
   uint32_t contactActivityTimestamp(const Contact& contact) const;
@@ -460,6 +520,7 @@ class CompanionUi {
   ChannelHistoryStore history_store_;
   DirectMessageHistoryStore direct_history_store_;
   RepeaterLoginStore repeater_login_store_;
+  ChannelRegionStore channel_region_store_;
   std::string app_version_ = appVersionFromReleaseManifest();
   std::vector<Channel> channels_;
   uint8_t channel_slot_count_ = 8;
@@ -473,6 +534,8 @@ class CompanionUi {
   std::deque<RxLogFrame> channel_rx_logs_;
   std::vector<KnownFloodScope> known_flood_scopes_;
   KnownFloodScopeStore known_scope_store_;
+  std::map<std::string, std::string> channel_region_preferences_;
+  std::string channel_region_store_error_;
   std::string active_flood_scope_name_;
   std::string scope_settings_error_;
   std::string radio_scope_pending_remove_name_;
@@ -637,6 +700,10 @@ class CompanionUi {
   size_t message_selection_before_composer_ = 0;
   bool has_reading_offset_snapshot_ = false;
   size_t selected_message_ = 0;
+  size_t channel_settings_selection_ = 0;
+  size_t channel_region_selection_ = 0;
+  std::string channel_region_error_key_;
+  std::string channel_send_blocked_key_;
   size_t service_selection_ = 0;
   size_t companion_menu_selection_ = 0;
   size_t gps_menu_selection_ = 0;
@@ -731,7 +798,38 @@ class CompanionUi {
   std::string local_node_name_;
   mutable std::string status_ = "TCP companion";
   bool companion_ready_ = false;
-  std::function<void(const char*)> incoming_message_activity_;
+  std::function<bool(const char*)> incoming_message_activity_;
+  struct NotificationReturnState {
+    UiScreen screen = UiScreen::Channels;
+    size_t selected_channel = 0;
+    size_t channel_offset = 0;
+    size_t selected_contact = 0;
+    size_t contact_offset = 0;
+    size_t selected_message = 0;
+    size_t message_offset = 0;
+    bool direct_conversation = false;
+    std::string direct_contact_key;
+    bool message_detail_open = false;
+    int32_t detail_scroll_position = 0;
+    int32_t message_route_scroll_position = 0;
+    bool composer_focused = false;
+    bool had_textarea = false;
+    bool editor_return_to_detail = false;
+    bool detail_hint_visible = false;
+    std::string draft;
+    std::string active_reply_sender;
+    size_t composer_cursor = 0;
+    bool has_reading_offset_snapshot = false;
+    size_t reading_message_offset_before_composer = 0;
+    size_t message_selection_before_composer = 0;
+  };
+  std::optional<IncomingMessageTarget> incoming_notification_;
+  std::optional<NotificationReturnState> notification_return_state_;
+  std::chrono::steady_clock::time_point incoming_notification_deadline_{};
+  size_t incoming_notification_burst_count_ = 0;
+  lv_obj_t* incoming_notification_overlay_ = nullptr;
+  std::string incoming_notification_title_for_test_;
+  std::string incoming_notification_preview_for_test_;
   uint32_t display_sleep_timeout_seconds_ = DisplaySleepControl::kDefaultTimeoutSeconds;
   bool display_sleep_timeout_changed_ = false;
   std::string service_state_text_ = "Checking service";
@@ -766,6 +864,7 @@ class EvdevKeyboard {
   bool left_alt_ = false;
   bool cardputer_zero_keyboard_ = false;
   std::vector<int> held_keys_;
+  std::vector<int> notification_suppressed_keys_;
 };
 
 // Headless simulator display used by automated interaction tests and screenshots.

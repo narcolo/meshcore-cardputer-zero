@@ -93,6 +93,15 @@ CompactStatusHeader::CompactStatusHeader(lv_obj_t* parent) {
   lv_obj_set_style_pad_all(title_, 0, 0);
   lv_label_set_long_mode(title_, LV_LABEL_LONG_DOT);
 
+  conversation_region_ = lv_label_create(header_);
+  lv_obj_set_pos(conversation_region_, 90, 7);
+  lv_obj_set_size(conversation_region_, 120, 15);
+  lv_obj_set_style_text_font(conversation_region_, &lv_font_montserrat_10, 0);
+  lv_obj_set_style_text_color(conversation_region_, lv_color_hex(palette().accent), 0);
+  lv_obj_set_style_pad_all(conversation_region_, 0, 0);
+  lv_label_set_long_mode(conversation_region_, LV_LABEL_LONG_DOT);
+  lv_obj_add_flag(conversation_region_, LV_OBJ_FLAG_HIDDEN);
+
   time_ = lv_image_create(header_);
   lv_obj_set_pos(time_, 214, 5);
   lv_obj_set_size(time_, 40, 16);
@@ -180,11 +189,16 @@ void CompactStatusHeader::createChevron(bool right, int x) {
 
 void CompactStatusHeader::setPageTitle(const std::string& title, bool top_level) {
   const std::string display = emojiDisplayText(title);
-  if (title_text_ == display && top_level_ == top_level) return;
-  lv_label_set_text(title_, display.c_str());
-  lv_obj_set_width(title_, top_level ? 180 : 190);
+  if (title_text_ != display) {
+    lv_label_set_text(title_, display.c_str());
+    title_text_ = display;
+  }
+  if (top_level_ == top_level) {
+    layoutTitle();
+    return;
+  }
   top_level_ = top_level;
-  title_text_ = display;
+  layoutTitle();
   if (top_level) {
     const int text_width = static_cast<int>(lv_text_get_width(
         display.c_str(), display.size(), &lv_font_montserrat_14, 0));
@@ -192,6 +206,20 @@ void CompactStatusHeader::setPageTitle(const std::string& title, bool top_level)
   } else {
     createChevron(false, 0);
   }
+}
+
+void CompactStatusHeader::layoutTitle() {
+  lv_obj_set_width(title_, top_level_ ? 180 : conversation_region_text_.empty() ? 190 : 67);
+}
+
+void CompactStatusHeader::setConversationRegion(const std::string& region) {
+  if (conversation_region_text_ == region) return;
+  conversation_region_text_ = region;
+  const std::string display = region.empty() ? std::string{} : "Region: " + region;
+  lv_label_set_text(conversation_region_, display.c_str());
+  if (region.empty()) lv_obj_add_flag(conversation_region_, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_clear_flag(conversation_region_, LV_OBJ_FLAG_HIDDEN);
+  layoutTitle();
 }
 
 void CompactStatusHeader::updateClock(const std::string& value) {
@@ -208,6 +236,7 @@ void CompactStatusHeader::setTheme(UiTheme theme) {
   lv_obj_set_style_bg_color(header_, lv_color_hex(p.header_bg), 0);
   lv_obj_set_style_border_color(header_, lv_color_hex(p.line), 0);
   lv_obj_set_style_text_color(title_, lv_color_hex(p.header_text), 0);
+  lv_obj_set_style_text_color(conversation_region_, lv_color_hex(p.accent), 0);
   lv_obj_set_style_image_recolor(time_, lv_color_hex(p.clock_bg), LV_PART_MAIN);
   lv_obj_set_style_text_color(clock_text_, lv_color_hex(p.clock_text), 0);
   lv_obj_set_style_bg_color(charging_wave_, lv_color_hex(p.battery_charge_wave), 0);
@@ -218,6 +247,7 @@ void CompactStatusHeader::setTheme(UiTheme theme) {
       companion_ready_ ? p.companion_connected : p.companion_disconnected), 0);
   updateBattery(battery_percent_value_ == -2 ? -1 : battery_percent_value_, charging_);
   setPageTitle(title_text_, top_level_);
+  setConversationRegion(conversation_region_text_);
 }
 
 void CompactStatusHeader::updateBattery(int percent, bool charging) {

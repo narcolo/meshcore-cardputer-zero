@@ -24,12 +24,14 @@ class CompactStatusHeader {
   ~CompactStatusHeader();
 
   void setPageTitle(const std::string& title, bool top_level);
+  void setConversationRegion(const std::string& region);
   void setTheme(UiTheme theme);
   void updateCompanionReady(bool ready);
   bool companionReady() const { return companion_ready_; }
   void pollDeviceStatus(bool companion_ready);
   void setSnapshotForTest(const CompactStatusSnapshot& snapshot);
   const std::string& pageTitleForTest() const { return title_text_; }
+  const std::string& conversationRegionForTest() const { return conversation_region_text_; }
 
   static CompactStatusSnapshot readSnapshot(const std::string& battery_directory,
                                             bool companion_ready);
@@ -41,12 +43,14 @@ class CompactStatusHeader {
   void setLowBatteryBlink(bool enabled);
   void updateClock(const std::string& value);
   void createChevron(bool right, int x);
+  void layoutTitle();
   static void moveChargingWave(void* object, int32_t x);
   static void setBatteryOpacity(void* object, int32_t opacity);
 
   lv_obj_t* header_ = nullptr;
   lv_obj_t* left_chevron_ = nullptr;
   lv_obj_t* title_ = nullptr;
+  lv_obj_t* conversation_region_ = nullptr;
   lv_obj_t* right_chevron_ = nullptr;
   lv_obj_t* time_ = nullptr;
   lv_obj_t* clock_text_ = nullptr;
@@ -61,6 +65,7 @@ class CompactStatusHeader {
   bool top_level_ = false;
   UiTheme theme_ = UiTheme::Default;
   std::string title_text_;
+  std::string conversation_region_text_;
   std::string clock_value_;
   std::chrono::steady_clock::time_point next_clock_check_{};
   std::chrono::steady_clock::time_point next_battery_read_{};

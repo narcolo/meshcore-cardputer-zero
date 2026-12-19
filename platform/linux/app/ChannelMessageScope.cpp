@@ -142,15 +142,27 @@ ChannelScopeResolution classify(const ParsedChannelPacket& packet,
     result.state = packet.route == 1 ? ChannelScopeState::Unscoped : ChannelScopeState::Unknown;
     return result;
   }
-  std::vector<std::string> matches;
+  // A region may be present under both spellings in old GUI settings:
+  // repeaters return `name`, while older discovery code stored `#name`.
+  // Those aliases have the same MeshCore auto-region key and must count as
+  // one match, otherwise a valid packet is incorrectly classified ambiguous.
+  std::vector<const KnownFloodScope*> matches;
   for (const auto& known : known_scopes) {
     if (known.name.empty() || known.key.size() != 16) continue;
-    if (calculateTransportCode(known, packet) == packet.transport_code)
-      matches.push_back(known.name);
+    if (calculateTransportCode(known, packet) != packet.transport_code) continue;
+    const auto same_key = std::find_if(matches.begin(), matches.end(), [&](const auto* match) {
+      return match->key == known.key;
+    });
+    if (same_key == matches.end()) matches.push_back(&known);
   }
   if (matches.size() == 1) {
     result.state = ChannelScopeState::Confirmed;
-    result.scope = matches.front();
+    result.scope = matches.front()->name;
+    // `#` is the auto-region key convention, not part of the scope name
+    // shown by MeshCore clients. Keep legacy saved labels readable while
+    // displaying the same region name as the official mobile app.
+    if (!result.scope.empty() && result.scope.front() == '#')
+      result.scope.erase(result.scope.begin());
   } else if (matches.size() > 1) {
     result.state = ChannelScopeState::Ambiguous;
   } else {
