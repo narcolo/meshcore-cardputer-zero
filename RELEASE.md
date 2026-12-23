@@ -13,3 +13,14 @@ It will automatically build firmware when one of the following tag formats are p
 - You can push one, or more tags on the same commit, and they will all build separately.
 - Once the firmware has been built, a new (draft) GitHub Release will be created.
 - You will need to update the release notes, and publish it.
+
+## Cardputer Zero integration and release workflow
+
+- Use `cardputer-zero` as the integration and release branch. Start each
+  independent feature or fix from its current tip in a focused `feature/*` or
+  `fix/*` branch. Keep unrelated local work untouched when switching branches.
+- Run the relevant tests and complete the agreed Cardputer Zero check before
+  merging a reviewed feature branch into `cardputer-zero`.
+- Create release tags only on the approved, versioned commit already merged to
+  `cardputer-zero`. Build the stripped ARM64 `.deb` from that tag and verify
+  that its package manifest names the same commit.
