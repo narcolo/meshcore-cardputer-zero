@@ -510,7 +510,8 @@ class CompanionUi {
   void updateCompositionCursor();
   void updateMessageByteIndicator();
   std::string currentDraftKey() const;
-  void moveMessageSelection(int direction);
+  void moveMessageSelection(int delta);
+  void selectMessage(size_t index);
   void scrollMessageDetail(int direction, bool page = false);
 
   CompanionTools& companion_;

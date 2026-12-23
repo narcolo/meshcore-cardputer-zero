@@ -4597,6 +4597,98 @@ int main(int argc, char** argv) {
     assert(prototype.draft() == "fxzc\nsecond line\nthird line");
   }
   {
+    const std::string navigation_dir = out + "/message-list-key-navigation";
+    std::filesystem::remove_all(navigation_dir);
+    std::filesystem::create_directories(navigation_dir);
+    auto add_messages = [&](FakeTransport& transport, size_t count) {
+      transport.incoming.push_back({0x83});
+      for (size_t i = 0; i < count; ++i)
+        transport.incoming.push_back(queueMessage(0, 1700200000u + i,
+            "Navigation message " + std::to_string(i + 1)));
+      transport.incoming.push_back({10});
+    };
+
+    // Empty history: navigation is a no-op, and K/L/M/N remain normal typed
+    // letters when the composer owns focus.
+    FakeTransport empty_io;
+    CompanionTools empty_client(empty_io);
+    CompanionUi empty_ui(empty_client,
+        {{0, "Public", std::vector<uint8_t>(16, 0x31)}},
+        navigation_dir + "/empty", identity_a);
+    empty_ui.key(UiKey::Enter);
+    for (int code : {KEY_K, KEY_L, KEY_M, KEY_N, KEY_HOME, KEY_PAGEUP,
+                     KEY_PAGEDOWN, KEY_END})
+      assert(EvdevKeyboard::keyEvent(code, 1, false, false, empty_ui));
+    assert(empty_ui.channelHistoryMessageCountForTest() == 0 &&
+           empty_ui.selectedMessage() == 0 && empty_ui.messageOffset() == 0);
+    // Short history clamps page movement and both boundaries to existing rows.
+    FakeTransport short_io;
+    CompanionTools short_client(short_io);
+    CompanionUi short_ui(short_client,
+        {{0, "Public", std::vector<uint8_t>(16, 0x32)}},
+        navigation_dir + "/short", identity_a);
+    short_ui.key(UiKey::Enter);
+    add_messages(short_io, 3);
+    short_ui.pollCompanion(1);
+    assert(short_ui.channelHistoryMessageCountForTest() == 3);
+    if (short_ui.incomingNotificationActive()) short_ui.key(UiKey::Back);
+    short_ui.key(UiKey::Tab);
+    assert(short_ui.composerFocused());
+    for (int code : {KEY_K, KEY_L, KEY_M, KEY_N})
+      assert(EvdevKeyboard::keyEvent(code, 1, false, true, short_ui));
+    assert(short_ui.draft() == "klmn");
+    short_ui.key(UiKey::Back);
+    assert(EvdevKeyboard::keyEvent(KEY_K, 1, false, false, short_ui));
+    assert(short_ui.selectedMessage() == 0);
+    assert(EvdevKeyboard::keyEvent(KEY_PAGEUP, 1, false, false, short_ui));
+    assert(short_ui.selectedMessage() == 0);
+    assert(EvdevKeyboard::keyEvent(KEY_PAGEDOWN, 1, false, false, short_ui));
+    assert(short_ui.selectedMessage() == 2);
+    assert(EvdevKeyboard::keyEvent(KEY_L, 1, false, false, short_ui));
+    assert(short_ui.selectedMessage() == 0);
+    assert(EvdevKeyboard::keyEvent(KEY_M, 1, false, false, short_ui));
+    assert(short_ui.selectedMessage() == 2);
+    assert(EvdevKeyboard::keyEvent(KEY_N, 1, false, false, short_ui));
+    assert(short_ui.selectedMessage() == 2 &&
+           short_ui.messageOffset() <= short_ui.selectedMessage() &&
+           short_ui.selectedMessage() < short_ui.messageOffset() + 4);
+    short_ui.key(UiKey::Enter);
+    assert(short_ui.messageDetailOpen() && short_ui.selectedMessage() == 2);
+
+    // Long history moves in four-row pages, scrolls the target into view, and
+    // supports standard Home/End/Page keys plus the K/L/M/N aliases.
+    FakeTransport long_io;
+    CompanionTools long_client(long_io);
+    CompanionUi long_ui(long_client,
+        {{0, "Public", std::vector<uint8_t>(16, 0x33)}},
+        navigation_dir + "/long", identity_a);
+    long_ui.key(UiKey::Enter);
+    add_messages(long_io, 12);
+    long_ui.pollCompanion(1);
+    assert(long_ui.channelHistoryMessageCountForTest() == 12);
+    if (long_ui.incomingNotificationActive()) long_ui.key(UiKey::Back);
+    assert(EvdevKeyboard::keyEvent(KEY_K, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 0 && long_ui.messageOffset() == 0);
+    assert(EvdevKeyboard::keyEvent(KEY_PAGEDOWN, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 4);
+    assert(EvdevKeyboard::keyEvent(KEY_M, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 8);
+    assert(long_ui.selectedMessage() >= long_ui.messageOffset() &&
+           long_ui.selectedMessage() < long_ui.messageOffset() + 4);
+    assert(EvdevKeyboard::keyEvent(KEY_L, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 4);
+    assert(EvdevKeyboard::keyEvent(KEY_END, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 11);
+    assert(EvdevKeyboard::keyEvent(KEY_N, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 11);
+    assert(EvdevKeyboard::keyEvent(KEY_HOME, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 0);
+    assert(EvdevKeyboard::keyEvent(KEY_END, 1, false, false, long_ui));
+    assert(long_ui.selectedMessage() == 11);
+    long_ui.key(UiKey::Enter);
+    assert(long_ui.messageDetailOpen() && long_ui.selectedMessage() == 11);
+  }
+  {
     FakeTransport history_io;
     CompanionTools history_client(history_io);
     CompanionUi history_ui(history_client, persistent_channels, history_dir, identity_a);

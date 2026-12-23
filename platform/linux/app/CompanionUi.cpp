@@ -2724,10 +2724,13 @@ void CompanionUi::key(UiKey key_value) {
     updateCompositionCursor();
     return;
   }
-  if (key_value == UiKey::Up || key_value == UiKey::PageUp || key_value == UiKey::Home)
-    moveMessageSelection(-1);
-  else if (key_value == UiKey::Down || key_value == UiKey::PageDown || key_value == UiKey::End)
-    moveMessageSelection(1);
+  if (key_value == UiKey::Up) moveMessageSelection(-1);
+  else if (key_value == UiKey::Down) moveMessageSelection(1);
+  else if (key_value == UiKey::PageUp) moveMessageSelection(-4);
+  else if (key_value == UiKey::PageDown) moveMessageSelection(4);
+  else if (key_value == UiKey::Home) selectMessage(0);
+  else if (key_value == UiKey::End && messageCount() != 0)
+    selectMessage(messageCount() - 1);
 }
 
 std::string CompanionUi::currentDraftKey() const {
@@ -2743,11 +2746,23 @@ std::string CompanionUi::currentDraftKey() const {
   return key;
 }
 
-void CompanionUi::moveMessageSelection(int direction) {
+void CompanionUi::moveMessageSelection(int delta) {
   const size_t count = messageCount();
   if (count == 0) return;
-  if (direction < 0) selected_message_ = selected_message_ == 0 ? 0 : selected_message_ - 1;
-  else selected_message_ = std::min(selected_message_ + 1, count - 1);
+  size_t target = selected_message_;
+  if (delta < 0) {
+    const size_t amount = static_cast<size_t>(-delta);
+    target = target > amount ? target - amount : 0;
+  } else {
+    target = std::min(target + static_cast<size_t>(delta), count - 1);
+  }
+  selectMessage(target);
+}
+
+void CompanionUi::selectMessage(size_t index) {
+  const size_t count = messageCount();
+  if (count == 0) return;
+  selected_message_ = std::min(index, count - 1);
   message_offset_ = offsetForVisibleSelection(selected_message_, message_offset_, count,
                                               visibleMessageRows());
   render();
@@ -8171,6 +8186,12 @@ bool EvdevKeyboard::keyEvent(int code, int value, bool shift, bool compose, Comp
   if (code == KEY_A && !compose) return nav(UiKey::Actions);
   if (code == KEY_R && !compose) return nav(UiKey::Refresh);
   if (code == KEY_V && !compose) return nav(UiKey::ViewRoute);
+  if (!compose && ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen()) {
+    if (code == KEY_K) return nav(UiKey::Home);
+    if (code == KEY_L) return nav(UiKey::PageUp);
+    if (code == KEY_M) return nav(UiKey::PageDown);
+    if (code == KEY_N) return nav(UiKey::End);
+  }
   if (code == KEY_BACKSPACE) return nav(UiKey::Backspace);
   if (code == KEY_DELETE) return nav(UiKey::Delete);
   if (code == KEY_UP || (code == KEY_F && !compose)) return nav(UiKey::Up);
