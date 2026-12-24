@@ -23,6 +23,17 @@ The App Store and GitHub release list GUI `0.3.4` (`1.19.0.gui0.3.4`). The
 release tag points to the exact source commit recorded in the verified Store
 package manifest.
 
+## Screenshots
+
+These 320×170 LVGL simulator captures use fictional channels and messages.
+
+| Channel list | Channel conversation | Incoming notification |
+|---|---|---|
+| ![Channel list with read, unread, and empty channels](docs/screenshots/release/channels-320x170.png) | ![Message history for the Harbor channel](docs/screenshots/release/conversation-320x170.png) | ![Incoming message popup with Enter to open and Esc to close](docs/screenshots/release/incoming-notification-320x170.png) |
+
+See the [Setup screen](docs/screenshots/release/setup-320x170.png) and the
+[radio setup screenshots in English and Polish](docs/screenshots/store-v0.7/).
+
 ## What's new in GUI 0.3.4
 
 - Navigate channel history with **K/L/M/N**: first message, page up, page down,
@@ -43,19 +54,6 @@ mesh implementation. The Companion owns one `MyMesh` instance, identity,
 contacts, channels and SX1262 radio. The LVGL app connects to that running
 Companion over the official Companion TCP protocol. It does not initialize a
 second radio or Companion instance.
-
-## Screenshots
-
-The images below are 320×170 LVGL simulator captures. Their channels, contacts
-and message text are fictional fixtures; they contain no device identity,
-callsign, private key, IP address or real conversation.
-
-| Channels | Conversation | Setup |
-|---|---|---|
-| ![Channels screen](docs/screenshots/release/channels-320x170.png) | ![Conversation screen](docs/screenshots/release/conversation-320x170.png) | ![Setup screen](docs/screenshots/release/setup-320x170.png) |
-
-The existing review captures include the reorganized Setup menu and manual radio
-editor in English and Polish: [`docs/screenshots/store-v0.7/`](docs/screenshots/store-v0.7/). They remain applicable to the new version candidate.
 
 ## Release
 
