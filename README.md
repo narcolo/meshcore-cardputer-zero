@@ -31,6 +31,10 @@ These 320×170 LVGL simulator captures use fictional channels and messages.
 |---|---|---|
 | ![Channel list with read, unread, and empty channels](docs/screenshots/release/channels-320x170.png) | ![Message history for the Harbor channel](docs/screenshots/release/conversation-320x170.png) | ![Incoming message popup with Enter to open and Esc to close](docs/screenshots/release/incoming-notification-320x170.png) |
 
+| Composer | View route | Channel region |
+|---|---|---|
+| ![Multiline draft in the Harbor channel composer](docs/screenshots/release/composer-320x170.png) | ![Recorded route of a Harbor message showing three hops](docs/screenshots/release/view-route-320x170.png) | ![Picker for the Harbor channel’s outgoing region](docs/screenshots/release/channel-region-320x170.png) |
+
 See the [Setup screen](docs/screenshots/release/setup-320x170.png) and the
 [radio setup screenshots in English and Polish](docs/screenshots/store-v0.7/).
 
