@@ -15,12 +15,12 @@ grep -Fq 'begin(const char* bind_address = "127.0.0.1", uint16_t port = 5000)' \
   "$ROOT/platform/linux/transport/LinuxTcpSerialInterface.h"
 BIN_COMPANION="$TMP/companion-fixture"
 BIN_GUI="$TMP/gui-fixture"
-printf '#!/bin/sh\nexit 0\n' > "$BIN_COMPANION"
-printf '#!/bin/sh\n# embedded release version: %s\n# embedded GUI version: %s\nexit 0\n' \
-  "$RELEASE_TAG" "$GUI_VERSION" > "$BIN_GUI"
-chmod 0755 "$BIN_COMPANION" "$BIN_GUI"
+python3 "$ROOT/tests/make_aarch64_elf_fixture.py" \
+  "$BIN_COMPANION" "$RELEASE_TAG" "$GUI_VERSION"
+python3 "$ROOT/tests/make_aarch64_elf_fixture.py" \
+  "$BIN_GUI" "$RELEASE_TAG" "$GUI_VERSION"
 
-MESHCORE_SKIP_ARCH_CHECK=1 "$ROOT/packaging/cardputer-zero/package-release.sh" \
+"$ROOT/packaging/cardputer-zero/package-release.sh" \
   "$BIN_COMPANION" "$BIN_GUI" "$TMP/assets" \
   >/dev/null
 COMPANION_ONLY="$TMP/companion-only"
