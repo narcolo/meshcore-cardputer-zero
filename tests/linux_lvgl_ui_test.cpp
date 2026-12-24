@@ -613,6 +613,165 @@ static void testChannelRegionSettings(const std::string& out) {
   }
 }
 
+static void testVisualAlertSettings(const std::string& out) {
+  const std::string settings_state = out + "/visual-alert-settings-en";
+  std::filesystem::remove_all(settings_state);
+  std::filesystem::create_directories(settings_state);
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public"}}, settings_state, std::vector<uint8_t>(32, 0x78));
+    assert(ui.visualAlertPopupsForTest() && ui.visualAlertWakeForTest());
+    ui.key(UiKey::Service);
+    for (int i = 0; i < 7; ++i) ui.key(UiKey::Down);
+    assert(ui.serviceSelectionForTest() == 7);
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::AlertsSettings);
+    assert(saveSimulatorScreenshot(out + "/alerts-en-320x170.ppm"));
+    ui.key(UiKey::Enter); // Popups Off; Wake screen remains On.
+    assert(!ui.visualAlertPopupsForTest() && ui.visualAlertWakeForTest());
+    ui.key(UiKey::Down);
+    ui.key(UiKey::Enter); // Wake screen Off independently.
+    assert(!ui.visualAlertPopupsForTest() && !ui.visualAlertWakeForTest());
+  }
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi restarted(client, {{0, "Public"}}, settings_state, std::vector<uint8_t>(32, 0x78));
+    assert(!restarted.visualAlertPopupsForTest() && !restarted.visualAlertWakeForTest());
+    restarted.key(UiKey::Service);
+    for (int i = 0; i < 7; ++i) restarted.key(UiKey::Down);
+    restarted.key(UiKey::Enter);
+    restarted.key(UiKey::Enter); // Restore Popups without changing Wake.
+    assert(restarted.visualAlertPopupsForTest() && !restarted.visualAlertWakeForTest());
+  }
+
+  const std::string polish_state = out + "/visual-alert-settings-pl";
+  std::filesystem::remove_all(polish_state);
+  std::filesystem::create_directories(polish_state);
+  std::string language_error;
+  assert(LanguageStore(polish_state + "/language").save(kPolishLanguage, language_error));
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public"}}, polish_state, std::vector<uint8_t>(32, 0x78));
+    ui.key(UiKey::Service);
+    for (int i = 0; i < 7; ++i) ui.key(UiKey::Down);
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::AlertsSettings);
+    assert(saveSimulatorScreenshot(out + "/alerts-pl-320x170.ppm"));
+  }
+
+  const std::string channel_state = out + "/visual-alert-channel-settings";
+  std::filesystem::remove_all(channel_state);
+  const std::vector<uint8_t> channel_secret(16, 0x31);
+  const std::vector<uint8_t> other_secret(16, 0x32);
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public", channel_secret}, {1, "#private", other_secret}},
+                   channel_state, std::vector<uint8_t>(32, 0x78));
+    ui.key(UiKey::Enter); // Open Public.
+    ui.key(UiKey::Service); // S opens Channel settings.
+    assert(ui.screen() == UiScreen::ChannelSettings);
+    ui.key(UiKey::Down);
+    assert(ui.channelAlertHintWrapsForTest());
+    assert(uiText(kEnglishLanguage, "channel.alerts_explanation") ==
+           "Default uses Alerts settings. Off disables popups and screen wake.");
+    assert(saveSimulatorScreenshot(out + "/channel-alert-settings-en-320x170.ppm"));
+    ui.key(UiKey::Enter); // Off.
+    assert(ui.channelVisualAlertsOffForTest(0));
+    assert(saveSimulatorScreenshot(out + "/channel-alert-settings-off-en-320x170.ppm"));
+    ui.key(UiKey::Back);
+    ui.key(UiKey::Back); // Return to channel list.
+
+    size_t activity_calls = 0;
+    ui.setIncomingMessageAlertCallback([&](const char*, bool) {
+      ++activity_calls;
+      return true;
+    });
+    io.incoming = {{0x83}, channelQueueFrame(0, 1800000001, "Muted but saved", 0x46), {10}};
+    ui.pollCompanion(1);
+    assert(activity_calls == 0 && !ui.incomingNotificationActive());
+    assert(ui.unreadCount(0) == 1 && ui.messages().size() == 1 &&
+           ui.messages()[0].text == "Muted but saved");
+    io.incoming = {channelQueueFrame(0, 1800000002, "Backfill is quiet", 0x46), {10}};
+    ui.syncQueuedMessages();
+    assert(activity_calls == 0 && !ui.incomingNotificationActive());
+    assert(ui.unreadCount(0) == 2 && ui.messages().size() == 2);
+  }
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi restarted(client, {{0, "Public", channel_secret}, {1, "#private", other_secret}},
+                          channel_state, std::vector<uint8_t>(32, 0x78));
+    assert(restarted.channelVisualAlertsOffForTest(0));
+    assert(!restarted.channelVisualAlertsOffForTest(1));
+  }
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi reused_slot(client, {{0, "New channel", other_secret}}, channel_state,
+                            std::vector<uint8_t>(32, 0x78));
+    assert(!reused_slot.channelVisualAlertsOffForTest(0)); // New identity starts at Default.
+  }
+  const std::string channel_polish_state = out + "/visual-alert-channel-settings-pl";
+  std::filesystem::remove_all(channel_polish_state);
+  std::filesystem::create_directories(channel_polish_state);
+  assert(LanguageStore(channel_polish_state + "/language").save(kPolishLanguage, language_error));
+  {
+    FakeTransport io;
+    CompanionTools client(io);
+    CompanionUi ui(client, {{0, "Public", channel_secret}}, channel_polish_state,
+        std::vector<uint8_t>(32, 0x78));
+    ui.key(UiKey::Enter);
+    ui.key(UiKey::Service);
+    ui.key(UiKey::Down);
+    assert(ui.channelAlertHintWrapsForTest());
+    assert(uiText(kPolishLanguage, "channel.alerts_row") == "Alerty wizualne");
+    assert(uiText(kPolishLanguage, "channel.alerts_explanation") ==
+           "Domyślne: wg ustawień alertów. Wył.: bez okien i wybudzania.");
+    assert(saveSimulatorScreenshot(out + "/channel-alert-settings-pl-320x170.ppm"));
+  }
+
+  // Global controls are independent at the receive boundary: Popups Off can
+  // still wake, and Wake Off can still show a popup without waking.
+  const std::string independent_state = out + "/visual-alert-independent";
+  std::filesystem::remove_all(independent_state);
+  FakeTransport io;
+  CompanionTools client(io);
+  CompanionUi ui(client, {{0, "Public", channel_secret}}, independent_state, std::vector<uint8_t>(32, 0x78));
+  ui.key(UiKey::Enter);
+  size_t wake_requests = 0;
+  size_t activity_calls = 0;
+  ui.setIncomingMessageAlertCallback([&](const char*, bool wake) {
+    ++activity_calls;
+    if (wake) ++wake_requests;
+    return true; // Display was asleep before the message.
+  });
+  ui.key(UiKey::Back);
+  ui.key(UiKey::Service);
+  for (int i = 0; i < 7; ++i) ui.key(UiKey::Down);
+  ui.key(UiKey::Enter);
+  ui.key(UiKey::Enter); // Popups Off; Wake remains On.
+  ui.key(UiKey::Back);
+  ui.key(UiKey::Enter);
+  io.incoming = {{0x83}, channelQueueFrame(0, 1800000003, "Wake without popup", 0x46), {10}};
+  ui.pollCompanion(1);
+  assert(activity_calls == 1 && wake_requests == 1 && !ui.incomingNotificationActive());
+
+  ui.key(UiKey::Service);
+  for (int i = 0; i < 7; ++i) ui.key(UiKey::Down);
+  ui.key(UiKey::Enter);
+  ui.key(UiKey::Enter); // Popups On.
+  ui.key(UiKey::Down);
+  ui.key(UiKey::Enter); // Wake Off.
+  ui.key(UiKey::Back);
+  io.incoming = {{0x83}, channelQueueFrame(0, 1800000004, "Popup without wake", 0x46), {10}};
+  ui.pollCompanion(1);
+  assert(activity_calls == 2 && wake_requests == 1 && ui.incomingNotificationActive());
+}
+
 static Contact sampleRepeaterContact(const std::vector<uint8_t>& key) {
   Contact contact;
   contact.type = 2;
@@ -664,6 +823,7 @@ int main(int argc, char** argv) {
   testKnownFloodScopeStore(out);
   assert(createSimulatorDisplay());
   testChannelRegionSettings(out);
+  testVisualAlertSettings(out);
 
   // Share-position labels distinguish the built-in Public channel from
   // hashtag channels and preserve ordinary/private channel names verbatim.
@@ -726,8 +886,8 @@ int main(int argc, char** argv) {
     about_ui.setAppVersionForTest("v1.19.0-gui0.3.0");
     about_ui.setServiceState("Stopped", false, false, false);
     about_ui.key(UiKey::Service);
-    for (int i = 0; i < 8; ++i) about_ui.key(UiKey::Down);
-    assert(about_ui.serviceSelectionForTest() == 8);
+    for (int i = 0; i < 9; ++i) about_ui.key(UiKey::Down);
+    assert(about_ui.serviceSelectionForTest() == 9);
     assert(saveSimulatorScreenshot(out + "/setup-about-en-320x170.ppm"));
     assert(lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.3"));
     assert(!lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.0"));
@@ -738,9 +898,10 @@ int main(int argc, char** argv) {
     assert(saveSimulatorScreenshot(out + "/about-en-320x170.ppm"));
     about_ui.key(UiKey::Back);
     assert(about_ui.screen() == UiScreen::Service);
-    assert(about_ui.serviceSelectionForTest() == 8);
+    assert(about_ui.serviceSelectionForTest() == 9);
 
     // Polish localization changes both the Setup row and standard Esc footer.
+    about_ui.key(UiKey::Up);
     about_ui.key(UiKey::Up);
     about_ui.key(UiKey::Up);
     about_ui.key(UiKey::Up);
@@ -753,13 +914,14 @@ int main(int argc, char** argv) {
     about_ui.key(UiKey::Down);
     about_ui.key(UiKey::Down);
     about_ui.key(UiKey::Down);
-    assert(about_ui.serviceSelectionForTest() == 8);
+    about_ui.key(UiKey::Down);
+    assert(about_ui.serviceSelectionForTest() == 9);
     about_ui.key(UiKey::Enter);
     assert(about_ui.screen() == UiScreen::About);
     assert(saveSimulatorScreenshot(out + "/about-pl-320x170.ppm"));
     about_ui.key(UiKey::Back);
     assert(about_ui.screen() == UiScreen::Service);
-    assert(about_ui.serviceSelectionForTest() == 8);
+    assert(about_ui.serviceSelectionForTest() == 9);
   }
 
   // Radio profile, path hash and Flood scopes are separate menu entries,
@@ -3814,12 +3976,13 @@ int main(int argc, char** argv) {
   ui.key(UiKey::Back);
   ui.key(UiKey::Down); // Language row.
   ui.key(UiKey::Down); // GPS receiver.
+  ui.key(UiKey::Down); // Alerts.
   ui.key(UiKey::Down); // Keyboard shortcuts.
   ui.key(UiKey::Down); // About row is last.
   ui.key(UiKey::Enter);
   assert(ui.screen() == UiScreen::About);
   ui.key(UiKey::Back);
-  assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 8);
+  assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 9);
   ui.key(UiKey::Back);
   ui.key(UiKey::Enter); // Reopen the channel from the list.
   assert(ui.screen() == UiScreen::Conversation);
@@ -3835,6 +3998,7 @@ int main(int argc, char** argv) {
   ui.key(UiKey::Enter);
   assert(ui.keyboardLayout() == KeyboardLayout::US);
   ui.key(UiKey::Back);
+  ui.key(UiKey::Down);
   ui.key(UiKey::Down);
   ui.key(UiKey::Down);
   ui.key(UiKey::Down);
@@ -3867,8 +4031,8 @@ int main(int argc, char** argv) {
       CompanionTools shortcuts_client(shortcuts_io);
       CompanionUi shortcuts(shortcuts_client, {{0, "Public"}}, state, identity_a);
       shortcuts.key(UiKey::Service);
-      for (int i = 0; i < 7; ++i) shortcuts.key(UiKey::Down);
-      assert(shortcuts.serviceSelectionForTest() == 7 &&
+      for (int i = 0; i < 8; ++i) shortcuts.key(UiKey::Down);
+      assert(shortcuts.serviceSelectionForTest() == 8 &&
              shortcuts.serviceSelectionVisibleForTest());
       shortcuts.key(UiKey::Enter);
       assert(shortcuts.screen() == UiScreen::KeyboardShortcuts);
@@ -3899,7 +4063,7 @@ int main(int argc, char** argv) {
       assert(shortcuts.keyboardShortcutsScrollForTest() == 0);
       shortcuts.key(UiKey::Back);
       assert(shortcuts.screen() == UiScreen::Service &&
-             shortcuts.serviceSelectionForTest() == 7);
+             shortcuts.serviceSelectionForTest() == 8);
     };
     verify_shortcuts(out + "/keyboard-shortcuts-en", kEnglishLanguage,
         "Navigation", "Incoming message popup",
@@ -3931,12 +4095,12 @@ int main(int argc, char** argv) {
       CompanionTools tools(io);
       CompanionUi ui(tools, {{0, "Public"}}, state, identity_a);
       ui.key(UiKey::Service);
-      for (int i = 0; i < 7; ++i) ui.key(UiKey::Down);
-      assert(ui.serviceSelectionForTest() == 7);
+      for (int i = 0; i < 8; ++i) ui.key(UiKey::Down);
+      assert(ui.serviceSelectionForTest() == 8);
       assert(ui.serviceSelectionVisibleForTest());
       const std::string screenshot_prefix = out + "/keyboard-shortcuts-" + suffix;
       ui.key(UiKey::Down); // About is last, directly after Keyboard shortcuts.
-      assert(ui.serviceSelectionForTest() == 8 && ui.serviceSelectionVisibleForTest());
+      assert(ui.serviceSelectionForTest() == 9 && ui.serviceSelectionVisibleForTest());
       assert(saveSimulatorScreenshot(screenshot_prefix + "-setup-320x170.ppm"));
       ui.key(UiKey::Up);
       ui.key(UiKey::Enter);
@@ -3952,13 +4116,13 @@ int main(int argc, char** argv) {
           uiText(language, "shortcuts.popup_unread")));
       assert(saveSimulatorScreenshot(screenshot_prefix + "-last-320x170.ppm"));
       ui.key(UiKey::Back);
-      assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 7);
+      assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 8);
       ui.key(UiKey::Down);
-      assert(ui.serviceSelectionForTest() == 8 && ui.serviceSelectionVisibleForTest());
+      assert(ui.serviceSelectionForTest() == 9 && ui.serviceSelectionVisibleForTest());
       ui.key(UiKey::Enter);
       assert(ui.screen() == UiScreen::About);
       ui.key(UiKey::Back);
-      assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 8);
+      assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 9);
     };
     capture_shortcuts(UiTheme::Default, kEnglishLanguage, "en-default");
     capture_shortcuts(UiTheme::Default, kPolishLanguage, "pl-default");
@@ -7028,7 +7192,7 @@ int main(int argc, char** argv) {
       ui.setAppVersionForTest("v1.19.0-gui0.3.3");
       ui.setStatusHeaderForTest({"12:34", 77, false, true});
       ui.key(UiKey::Right); ui.key(UiKey::Right); ui.key(UiKey::Right); // Setup
-  for (int i = 0; i < 8; ++i) ui.key(UiKey::Down); // About is last.
+      for (int i = 0; i < 9; ++i) ui.key(UiKey::Down); // About is last.
       ui.key(UiKey::Enter);
       assert(ui.screen() == UiScreen::About);
       return saveSimulatorScreenshot(out + "/about-" + suffix + "-320x170.ppm");

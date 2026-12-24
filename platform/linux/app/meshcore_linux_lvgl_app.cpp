@@ -93,9 +93,9 @@ int main(int argc, char** argv) {
   ui.setLocalNodeName(local_node_name);
   ui.setDisplaySleepTimeout(display_sleep.timeoutSeconds());
   if (display_sleep_ready)
-    ui.setIncomingMessageActivityCallback([&display_sleep](const char*) {
+    ui.setIncomingMessageAlertCallback([&display_sleep](const char*, bool wake) {
       const bool was_asleep = display_sleep.sleeping();
-      display_sleep.activity();
+      if (wake) display_sleep.activity();
       return was_asleep;
     });
   if (contacts_loaded) ui.setContacts(std::move(contacts));

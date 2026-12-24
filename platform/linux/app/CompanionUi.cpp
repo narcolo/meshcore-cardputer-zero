@@ -627,6 +627,8 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
       keyboard_layout_store_(state_directory.empty() ? std::string() : state_directory + "/keyboard-layout"),
       language_store_(state_directory.empty() ? std::string() : state_directory + "/language"),
       theme_store_(state_directory.empty() ? std::string() : state_directory + "/theme"),
+      visual_alert_store_((state_directory.empty() ? ChannelHistoryStore::defaultDirectory()
+                                                    : state_directory) + "/visual-alerts"),
       history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       direct_history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       repeater_login_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
@@ -643,6 +645,7 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
   language_ = language_store_.load();
   language_selection_ = uiLanguageIndex(language_);
   theme_ = theme_store_.load();
+  visual_alert_settings_ = visual_alert_store_.load(visual_alert_error_);
   known_flood_scopes_ = known_scope_store_.load(scope_settings_error_);
   std::string channel_region_error;
   channel_region_preferences_ = channel_region_store_.load(channel_region_error);
@@ -1022,6 +1025,59 @@ std::string CompanionUi::channelRegionIdentity(const Channel& channel) const {
   material.insert(material.end(), secret_fingerprint.begin(), secret_fingerprint.end());
   const auto identity = channelSecretFingerprint(material.data(), material.size());
   return hex(identity.data(), identity.size());
+}
+
+bool CompanionUi::channelVisualAlertsOff(uint8_t channel_slot) const {
+  const auto channel = std::find_if(channels_.begin(), channels_.end(),
+      [&](const Channel& item) { return item.index == channel_slot; });
+  if (channel == channels_.end()) return false;
+  const std::string identity = channelRegionIdentity(*channel);
+  return !identity.empty() &&
+      visual_alert_settings_.muted_channel_ids.find(identity) !=
+          visual_alert_settings_.muted_channel_ids.end();
+}
+
+bool CompanionUi::channelVisualAlertsOffForTest(size_t index) const {
+  return index < channels_.size() && channelVisualAlertsOff(channels_[index].index);
+}
+
+bool CompanionUi::channelAlertHintWrapsForTest() const {
+  if (screen_ != UiScreen::ChannelSettings || !content_) return false;
+  const std::string expected = tr("channel.alerts_explanation");
+  for (uint32_t i = 0; i < lv_obj_get_child_count(content_); ++i) {
+    lv_obj_t* child = lv_obj_get_child(content_, i);
+    if (lv_obj_check_type(child, &lv_label_class) &&
+        expected == lv_label_get_text(child))
+      return lv_label_get_long_mode(child) == LV_LABEL_LONG_WRAP;
+  }
+  return false;
+}
+
+bool CompanionUi::saveVisualAlertSettings(const VisualAlertSettings& settings) {
+  std::string error;
+  if (!visual_alert_store_.save(settings, error)) {
+    visual_alert_error_ = "alerts.save_failed";
+    status_ = error;
+    return false;
+  }
+  visual_alert_settings_ = settings;
+  visual_alert_error_.clear();
+  return true;
+}
+
+bool CompanionUi::setChannelVisualAlertsOff(uint8_t channel_slot, bool off) {
+  const auto channel = std::find_if(channels_.begin(), channels_.end(),
+      [&](const Channel& item) { return item.index == channel_slot; });
+  if (channel == channels_.end()) return false;
+  const std::string identity = channelRegionIdentity(*channel);
+  if (identity.empty()) {
+    visual_alert_error_ = "alerts.channel_identity_unavailable";
+    return false;
+  }
+  auto updated = visual_alert_settings_;
+  if (off) updated.muted_channel_ids.insert(identity);
+  else updated.muted_channel_ids.erase(identity);
+  return saveVisualAlertSettings(updated);
 }
 
 std::string CompanionUi::selectedChannelRegion() const {
@@ -1552,16 +1608,22 @@ void CompanionUi::key(UiKey key_value) {
       channel_region_error_key_.clear();
       render();
     } else if (key_value == UiKey::Up || key_value == UiKey::Down) {
-      channel_settings_selection_ = 0;
+      channel_settings_selection_ = key_value == UiKey::Up ? 0 : 1;
       render();
     } else if (key_value == UiKey::Enter && selected_channel_ < channels_.size()) {
-      channel_region_selection_ = 0;
-      const std::string current = selectedChannelRegion();
-      for (size_t i = 0; i < known_flood_scopes_.size(); ++i)
-        if (displayRegionName(known_flood_scopes_[i].name) == displayRegionName(current))
-          channel_region_selection_ = i + 1;
-      screen_ = UiScreen::ChannelRegionPicker;
-      channel_region_error_key_.clear();
+      if (channel_settings_selection_ == 0) {
+        channel_region_selection_ = 0;
+        const std::string current = selectedChannelRegion();
+        for (size_t i = 0; i < known_flood_scopes_.size(); ++i)
+          if (displayRegionName(known_flood_scopes_[i].name) == displayRegionName(current))
+            channel_region_selection_ = i + 1;
+        screen_ = UiScreen::ChannelRegionPicker;
+        channel_region_error_key_.clear();
+      } else {
+        const uint8_t slot = channels_[selected_channel_].index;
+        if (setChannelVisualAlertsOff(slot, !channelVisualAlertsOff(slot)))
+          visual_alert_error_.clear();
+      }
       render();
     }
     return;
@@ -1851,10 +1913,10 @@ void CompanionUi::key(UiKey key_value) {
       return;
     }
     if (key_value == UiKey::Up) {
-      service_selection_ = service_selection_ == 0 ? 8 : service_selection_ - 1;
+      service_selection_ = service_selection_ == 0 ? 9 : service_selection_ - 1;
       render();
     } else if (key_value == UiKey::Down) {
-      service_selection_ = (service_selection_ + 1) % 9;
+      service_selection_ = (service_selection_ + 1) % 10;
       render();
     } else if (key_value == UiKey::Enter && !service_controls_busy_) {
       if (service_selection_ == 0) {
@@ -1896,12 +1958,34 @@ void CompanionUi::key(UiKey key_value) {
       } else if (service_selection_ == 6) {
         toggleSetupGps();
       } else if (service_selection_ == 7) {
+        alerts_settings_selection_ = 0;
+        visual_alert_error_.clear();
+        screen_ = UiScreen::AlertsSettings;
+        render();
+      } else if (service_selection_ == 8) {
         screen_ = UiScreen::KeyboardShortcuts;
         render();
       } else {
         screen_ = UiScreen::About;
         render();
       }
+    }
+    return;
+  }
+  if (screen_ == UiScreen::AlertsSettings) {
+    if (key_value == UiKey::Back) {
+      visual_alert_error_.clear();
+      screen_ = UiScreen::Service;
+      render();
+    } else if (key_value == UiKey::Up || key_value == UiKey::Down) {
+      alerts_settings_selection_ = key_value == UiKey::Up ? 0 : 1;
+      render();
+    } else if (key_value == UiKey::Enter) {
+      auto updated = visual_alert_settings_;
+      if (alerts_settings_selection_ == 0) updated.popups = !updated.popups;
+      else updated.wake_screen = !updated.wake_screen;
+      saveVisualAlertSettings(updated);
+      render();
     }
     return;
   }
@@ -3768,9 +3852,12 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming, bool live_arri
         !incoming_notification_ &&
         (old_count == 0 || selected_message_ >= old_count - 1);
     bool display_was_asleep = false;
-    if (live_arrival && !incoming_notification_ && incoming_message_activity_)
-      display_was_asleep = incoming_message_activity_("incoming direct message");
-    const bool notify = live_arrival && (incoming_notification_.has_value() || !current ||
+    const bool popup_allowed = visual_alert_settings_.popups;
+    const bool wake_allowed = visual_alert_settings_.wake_screen;
+    if (live_arrival && !incoming_notification_ && incoming_message_activity_ &&
+        (popup_allowed || wake_allowed))
+      display_was_asleep = incoming_message_activity_("incoming direct message", wake_allowed);
+    const bool notify = live_arrival && popup_allowed && (incoming_notification_.has_value() || !current ||
                                          !following_tail || display_was_asleep);
     if (notify && !incoming_notification_) captureNotificationReturnState();
     StoredDirectMessage stored{incoming.timestamp, received_at, false,
@@ -3835,9 +3922,13 @@ void CompanionUi::appendIncoming(const IncomingMessage& incoming, bool live_arri
       !incoming_notification_ &&
       (old_count == 0 || selected_message_ >= old_count - 1);
   bool display_was_asleep = false;
-  if (live_arrival && !incoming_notification_ && incoming_message_activity_)
-    display_was_asleep = incoming_message_activity_("incoming channel message");
-  const bool notify = live_arrival && (incoming_notification_.has_value() || !current ||
+  const bool muted = channelVisualAlertsOff(slot);
+  const bool popup_allowed = visual_alert_settings_.popups && !muted;
+  const bool wake_allowed = visual_alert_settings_.wake_screen && !muted;
+  if (live_arrival && !incoming_notification_ && incoming_message_activity_ &&
+      (popup_allowed || wake_allowed))
+    display_was_asleep = incoming_message_activity_("incoming channel message", wake_allowed);
+  const bool notify = live_arrival && popup_allowed && (incoming_notification_.has_value() || !current ||
                                        !following_tail || display_was_asleep);
   if (notify && !incoming_notification_) captureNotificationReturnState();
   auto found = channel_history_indexes_.find(slot);
@@ -4910,6 +5001,8 @@ void CompanionUi::render() {
     header_title = tr("nav.setup");
   else if (screen_ == UiScreen::KeyboardShortcuts)
     header_title = tr("setup.shortcuts");
+  else if (screen_ == UiScreen::AlertsSettings)
+    header_title = tr("setup.alerts");
   else if (screen_ == UiScreen::CompanionMenu) header_title = tr("setup.companion");
   else if (screen_ == UiScreen::RepeaterDiscovery) header_title = tr("nav.repeater_discovery");
   else if (screen_ == UiScreen::GpsMenu) header_title = tr("tools.gps");
@@ -5014,7 +5107,8 @@ void CompanionUi::render() {
   lv_obj_set_style_bg_opa(content_, LV_OPA_TRANSP, 0);
   lv_obj_clear_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
   if (screen_ == UiScreen::Service || screen_ == UiScreen::CompanionMenu ||
-      screen_ == UiScreen::GpsMenu || screen_ == UiScreen::RadioSetupMenu) {
+      screen_ == UiScreen::GpsMenu || screen_ == UiScreen::RadioSetupMenu ||
+      screen_ == UiScreen::AlertsSettings) {
     lv_obj_add_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
@@ -5066,6 +5160,7 @@ void CompanionUi::render() {
   else if (screen_ == UiScreen::Service) renderService();
   else if (screen_ == UiScreen::CompanionMenu) renderCompanionMenu();
   else if (screen_ == UiScreen::GpsMenu) renderGpsMenu();
+  else if (screen_ == UiScreen::AlertsSettings) renderAlertsSettings();
   else if (screen_ == UiScreen::RadioSetupMenu) renderRadioSetupMenu();
   else if (screen_ == UiScreen::RadioProfileOptions) renderRadioProfileOptions();
   else if (screen_ >= UiScreen::RadioSetupName && screen_ <= UiScreen::RadioSetupResult) renderRadioSetup();
@@ -5166,6 +5261,7 @@ void CompanionUi::render() {
         screen_ == UiScreen::MessageRoute ? tr("hint.route_scroll") :
         screen_ == UiScreen::About ? tr("hint.back") :
         screen_ == UiScreen::Service ? tr("hint.setup") :
+        screen_ == UiScreen::AlertsSettings ? tr("hint.alerts") :
         screen_ == UiScreen::KeyboardShortcuts ? tr("hint.keyboard_shortcuts") :
         screen_ == UiScreen::CompanionMenu ? tr("hint.companion_menu") :
         screen_ == UiScreen::GpsMenu ? tr("hint.gps_menu") :
@@ -6312,7 +6408,7 @@ void CompanionUi::renderService() {
     if (!value.empty()) {
       const int measured_value = static_cast<int>(lv_text_get_width(
           value.c_str(), static_cast<uint32_t>(value.size()), &lv_font_montserrat_16, 0)) + 4;
-      if (index == 0 || index == 8) {
+      if (index == 0 || index == 9) {
         const int measured_title = static_cast<int>(lv_text_get_width(
             title.c_str(), static_cast<uint32_t>(title.size()), &lv_font_montserrat_16, 0));
         if (measured_value + measured_title + 5 <= 268) value_width = measured_value;
@@ -6343,12 +6439,36 @@ void CompanionUi::renderService() {
   row(5, tr("setup.language"), tr(uiLanguages()[uiLanguageIndex(language_)].label_key));
   row(6, tr("setup.gps"), tr((setup_gps_busy_ || setup_gps_status_pending_) ? "setup.working" :
       setup_gps_error_ ? "setup.error" : setup_gps_enabled_ ? "setup.gps_on" : "setup.off"));
-  row(7, tr("setup.shortcuts"), "");
-  row(8, tr("setup.about"), appBuildVersion());
+  row(7, tr("setup.alerts"), "");
+  row(8, tr("setup.shortcuts"), "");
+  row(9, tr("setup.about"), appBuildVersion());
   lv_obj_update_layout(content_);
   if (selected_row) {
     lv_obj_scroll_to_view(selected_row, LV_ANIM_OFF);
   }
+}
+
+void CompanionUi::renderAlertsSettings() {
+  auto row = [&](size_t index, const char* title, bool value) {
+    auto* item = lv_obj_create(content_);
+    lv_obj_remove_style_all(item);
+    lv_obj_set_pos(item, 1, 1 + static_cast<int>(index) * kMenuRowStep);
+    lv_obj_set_size(item, 308, kMenuRowHeight);
+    const bool selected = alerts_settings_selection_ == index;
+    stylePanel(item, selected ? kFocus : kRow);
+    lv_obj_set_style_border_color(item, selected ? kAccent : kLine, 0);
+    lv_obj_set_style_border_width(item, selected ? 2 : 1, 0);
+    label(item, selected ? ">" : " ", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
+    label(item, tr(title).c_str(), 27, 2, 190, 20, &lv_font_montserrat_16, kText);
+    auto* state = label(item, tr(value ? "alerts.on" : "alerts.off").c_str(),
+        223, 2, 76, 20, &lv_font_montserrat_16, selected ? kAccent : kMuted);
+    lv_obj_set_style_text_align(state, LV_TEXT_ALIGN_RIGHT, 0);
+  };
+  row(0, "alerts.popups", visual_alert_settings_.popups);
+  row(1, "alerts.wake_screen", visual_alert_settings_.wake_screen);
+  if (!visual_alert_error_.empty())
+    label(content_, tr(visual_alert_error_.c_str()).c_str(), 7, 62, 296, 20,
+          &lv_font_montserrat_12, kError);
 }
 
 void CompanionUi::renderKeyboardShortcuts() {
@@ -7990,30 +8110,43 @@ void CompanionUi::renderMessageRoute() {
 
 void CompanionUi::renderChannelSettings() {
   if (selected_channel_ >= channels_.size()) return;
-  auto* row = lv_obj_create(content_);
-  lv_obj_remove_style_all(row);
-  lv_obj_set_pos(row, 1, 2);
-  lv_obj_set_size(row, 308, 27);
-  stylePanel(row, kFocus);
-  lv_obj_set_style_border_color(row, kAccent, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  label(row, ">", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
-  label(row, tr("channel.region_row").c_str(), 27, 2, 130, 20,
-        &lv_font_montserrat_16, kText);
-  std::string value = selectedChannelRegion().empty()
+  auto row = [&](size_t index, const char* title, const std::string& value, bool error) {
+    auto* item = lv_obj_create(content_);
+    lv_obj_remove_style_all(item);
+    lv_obj_set_pos(item, 1, 2 + static_cast<int>(index) * 31);
+    lv_obj_set_size(item, 308, 27);
+    const bool focused = channel_settings_selection_ == index;
+    stylePanel(item, focused ? kFocus : kRow);
+    lv_obj_set_style_border_color(item, focused ? kAccent : kLine, 0);
+    lv_obj_set_style_border_width(item, focused ? 2 : 1, 0);
+    label(item, focused ? ">" : " ", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
+    label(item, tr(title).c_str(), 27, 2, 153, 20, &lv_font_montserrat_16, kText);
+    auto* value_label = label(item, value.c_str(), 181, 2, 119, 20,
+        &lv_font_montserrat_16, error ? kError : (focused ? kAccent : kMuted));
+    lv_obj_set_style_text_align(value_label, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_long_mode(value_label, LV_LABEL_LONG_DOT);
+  };
+  std::string region = selectedChannelRegion().empty()
       ? tr("channel.region_default") : displayRegionName(selectedChannelRegion());
   if (channelRegionMissing())
-    value = uiFormat(language_, "channel.region_missing_value", {{"name", value}});
-  auto* value_label = label(row, value.c_str(), 157, 2, 143, 20,
-                            &lv_font_montserrat_16, channelRegionMissing() ? kError : kMuted);
-  lv_obj_set_style_text_align(value_label, LV_TEXT_ALIGN_RIGHT, 0);
-  lv_label_set_long_mode(value_label, LV_LABEL_LONG_DOT);
-  if (!channel_region_error_key_.empty())
-    label(content_, tr(channel_region_error_key_.c_str()).c_str(), 6, 36, 296, 24,
-          &lv_font_montserrat_12, kError);
-  else
-    label(content_, tr("channel.region_explanation").c_str(), 6, 36, 296, 38,
-          &lv_font_montserrat_12, kMuted);
+    region = uiFormat(language_, "channel.region_missing_value", {{"name", region}});
+  row(0, "channel.region_row", region, channelRegionMissing());
+  row(1, "channel.alerts_row", tr(channelVisualAlertsOff(channels_[selected_channel_].index)
+      ? "alerts.off" : "channel.alerts_default"), false);
+  const char* note = channel_settings_selection_ == 0
+      ? (channelRegionMissing() ? "channel.region_missing_send" : "channel.region_explanation")
+      : "channel.alerts_explanation";
+  bool note_error = channel_settings_selection_ == 0 && channelRegionMissing();
+  if (channel_settings_selection_ == 0 && !channel_region_error_key_.empty()) {
+    note = channel_region_error_key_.c_str();
+    note_error = true;
+  } else if (channel_settings_selection_ == 1 && !visual_alert_error_.empty()) {
+    note = visual_alert_error_.c_str();
+    note_error = true;
+  }
+  auto* note_label = label(content_, tr(note).c_str(), 7, 66, 296, 36,
+      &lv_font_montserrat_12, note_error ? kError : kMuted);
+  lv_label_set_long_mode(note_label, LV_LABEL_LONG_WRAP);
 }
 
 void CompanionUi::renderChannelRegionPicker() {

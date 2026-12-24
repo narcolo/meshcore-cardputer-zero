@@ -13,6 +13,7 @@
 #include "KnownFloodScopeStore.h"
 #include "LanguageStore.h"
 #include "ThemeStore.h"
+#include "VisualAlertStore.h"
 #include "RepeaterLoginStore.h"
 #include <lvgl.h>
 
@@ -35,7 +36,7 @@ enum class UiScreen { Channels, ChannelManagement, Contacts, Tools, RepeaterDisc
                       SharePositionConfirm, SharePositionWaiting, SharePositionResult,
                       AdvertLocationChoice, AdvertLocationWaiting, AdvertLocationFallback,
                       Conversation, ChannelSettings, ChannelRegionPicker,
-                      Service, CompanionMenu, GpsMenu,
+                      Service, CompanionMenu, GpsMenu, AlertsSettings,
                       RadioSetupMenu, RadioProfileOptions,
                       RadioSetupName, RadioSetupProfiles,
                       RadioSetupPathHash, RadioSetupScope, RadioScopeRemoveConfirm, RadioSetupManualScope,
@@ -163,6 +164,13 @@ class CompanionUi {
   const std::string& toolsResultForTest() const { return tools_result_key_; }
   // Returns whether the display was asleep before the callback handled activity.
   void setIncomingMessageActivityCallback(std::function<bool(const char*)> callback) {
+    incoming_message_activity_ = [callback = std::move(callback)](const char* reason, bool wake) {
+      if (!callback) return false;
+      if (wake) return callback(reason);
+      return false;
+    };
+  }
+  void setIncomingMessageAlertCallback(std::function<bool(const char*, bool)> callback) {
     incoming_message_activity_ = std::move(callback);
   }
   void setIncomingMessageWakeCallback(std::function<bool(const char*)> callback) {
@@ -307,6 +315,10 @@ class CompanionUi {
   const std::string& statusForTest() const { return status_; }
   std::string channelRegionForTest(size_t index) const;
   bool channelRegionMissingForTest(size_t index) const;
+  bool channelVisualAlertsOffForTest(size_t index) const;
+  bool channelAlertHintWrapsForTest() const;
+  bool visualAlertPopupsForTest() const { return visual_alert_settings_.popups; }
+  bool visualAlertWakeForTest() const { return visual_alert_settings_.wake_screen; }
   std::string effectiveChannelRegionForTest() const;
   std::string headerRegionForTest() const;
   size_t channelRegionPickerSelectionForTest() const { return channel_region_selection_; }
@@ -474,6 +486,7 @@ class CompanionUi {
   void renderService();
   void renderCompanionMenu();
   void renderGpsMenu();
+  void renderAlertsSettings();
   void renderRadioSetupMenu();
   void renderRadioProfileOptions();
   void renderKeyboardSettings();
@@ -504,6 +517,9 @@ class CompanionUi {
   std::string selectedChannelRegion() const;
   std::string effectiveSelectedChannelRegion() const;
   bool channelRegionMissing() const;
+  bool channelVisualAlertsOff(uint8_t channel_slot) const;
+  bool setChannelVisualAlertsOff(uint8_t channel_slot, bool off);
+  bool saveVisualAlertSettings(const VisualAlertSettings& settings);
   bool setOutgoingScopeForChannel(uint8_t channel_slot, std::string& error);
   void selectChannelRegion(size_t selection);
   bool activateKnownScope(const KnownFloodScope& scope);
@@ -599,6 +615,7 @@ class CompanionUi {
   KeyboardLayoutStore keyboard_layout_store_;
   LanguageStore language_store_;
   ThemeStore theme_store_;
+  VisualAlertStore visual_alert_store_;
   ChannelHistoryStore history_store_;
   DirectMessageHistoryStore direct_history_store_;
   RepeaterLoginStore repeater_login_store_;
@@ -617,6 +634,8 @@ class CompanionUi {
   std::vector<KnownFloodScope> known_flood_scopes_;
   KnownFloodScopeStore known_scope_store_;
   std::map<std::string, std::string> channel_region_preferences_;
+  VisualAlertSettings visual_alert_settings_;
+  std::string visual_alert_error_;
   std::string channel_region_store_error_;
   std::string active_flood_scope_name_;
   std::string scope_settings_error_;
@@ -783,6 +802,7 @@ class CompanionUi {
   bool has_reading_offset_snapshot_ = false;
   size_t selected_message_ = 0;
   size_t channel_settings_selection_ = 0;
+  size_t alerts_settings_selection_ = 0;
   size_t channel_region_selection_ = 0;
   std::string channel_region_error_key_;
   std::string channel_send_blocked_key_;
@@ -882,7 +902,7 @@ class CompanionUi {
   std::string local_node_name_;
   mutable std::string status_ = "TCP companion";
   bool companion_ready_ = false;
-  std::function<bool(const char*)> incoming_message_activity_;
+  std::function<bool(const char*, bool)> incoming_message_activity_;
   struct NotificationReturnState {
     UiScreen screen = UiScreen::Channels;
     size_t selected_channel = 0;

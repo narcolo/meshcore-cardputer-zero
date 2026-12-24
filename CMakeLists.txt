@@ -346,6 +346,7 @@ if(MESHCORE_LINUX_LVGL)
     ${MC}/platform/linux/app/LanguageStore.cpp
     ${MC}/platform/linux/app/UiTheme.cpp
     ${MC}/platform/linux/app/ThemeStore.cpp
+    ${MC}/platform/linux/app/VisualAlertStore.cpp
     ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
     ${MC}/platform/linux/app/UiLocalization.cpp
     ${MC}/platform/linux/app/CompactStatusHeader.cpp
@@ -501,6 +502,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
       ${MC}/platform/linux/app/LanguageStore.cpp
       ${MC}/platform/linux/app/UiTheme.cpp
       ${MC}/platform/linux/app/ThemeStore.cpp
+      ${MC}/platform/linux/app/VisualAlertStore.cpp
       ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
       ${MC}/platform/linux/app/UiLocalization.cpp
       ${MC}/platform/linux/app/CompactStatusHeader.cpp
@@ -540,6 +542,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
         ${MC}/platform/linux/app/LanguageStore.cpp
         ${MC}/platform/linux/app/UiTheme.cpp
         ${MC}/platform/linux/app/ThemeStore.cpp
+        ${MC}/platform/linux/app/VisualAlertStore.cpp
         ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
         ${MC}/platform/linux/app/UiLocalization.cpp
         ${MC}/platform/linux/app/CompactStatusHeader.cpp
