@@ -15,9 +15,8 @@
 **Published version:** `1.19.0.gui0.3.4`; GUI `0.3.4`; upstream Companion `1.19.0`.
 
 **Publication status:** The Store registry lists this version as approved. The
-matching 0.3.4 source tag and GitHub release are not present on GitHub yet. Keep
-the manual GitHub download instructions on the latest published GitHub release
-until those exact refs and assets exist.
+matching source tag and GitHub release are published at
+https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4.
 
 ## Published full description
 

@@ -102,5 +102,5 @@ Since GUI 0.1.0 / the published `.6` release:
   and independent GUI version.
 
 This changelog describes GUI changes. The App Store package at GUI `0.3.4`
-pairs with Companion `1.19.0`. The corresponding GitHub source tag and release
-are not currently present on GitHub.
+pairs with Companion `1.19.0`. The source tag and GitHub release are published
+at [`v1.19.0-gui0.3.4`](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4).

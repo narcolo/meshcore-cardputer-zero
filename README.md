@@ -19,9 +19,9 @@ Adverts. Position is never added automatically.
 
 Requires an M5 Cardputer Zero, CAP LoRa-1262, and a suitable antenna.
 
-The App Store currently lists GUI `0.3.4` (`1.19.0.gui0.3.4`). The matching
-GitHub source tag and release are not present on GitHub yet, so the manual
-download below remains the published `0.3.3` package.
+The App Store and GitHub release list GUI `0.3.4` (`1.19.0.gui0.3.4`). The
+release tag points to the exact source commit recorded in the verified Store
+package manifest.
 
 ## What's new in GUI 0.3.4
 
@@ -65,9 +65,8 @@ Companion **v1.19.0**, upstream tag
 commit [`a2921870ce519bc05db29e1a8aa6d717ba19624c`](https://github.com/meshcore-dev/MeshCore/commit/a2921870ce519bc05db29e1a8aa6d717ba19624c).
 The public release line consists of this upstream base plus Cardputer Zero
 integration commits; it does not carry the private development history. The
-App Store lists GUI 0.3.4. GitHub still has only the 0.3.3 release: the exact
-0.3.4 source tag and release are not present there yet. Do not use a GitHub
-download link for 0.3.4 until those refs and assets exist.
+[published GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4)
+contains the Full ARM64 package and checksum for GUI 0.3.4.
 
 ### Included features
 
@@ -181,15 +180,15 @@ the GUI.
 
 ### Manual .deb installation
 
-The latest published GitHub package is GUI 0.3.3. Download the Full ARM64 package from the
-[`v1.19.0-gui0.3.3` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.3):
+Download the Full ARM64 package from the
+[`v1.19.0-gui0.3.4` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4):
 
-`meshcore-companion_1.19.0.gui0.3.3_arm64.deb`
+`meshcore-companion_1.19.0.gui0.3.4_arm64.deb`
 
 Save it in `~/Downloads` and install it on the Cardputer Zero:
 
 ```sh
-sudo apt install "$HOME/Downloads/meshcore-companion_1.19.0.gui0.3.3_arm64.deb"
+sudo apt install "$HOME/Downloads/meshcore-companion_1.19.0.gui0.3.4_arm64.deb"
 ```
 
 After installation, open **MeshCore** from **AppLaunch**. The release includes
@@ -301,14 +300,13 @@ C/C++ toolchain, `pkg-config`, `readelf` (from `binutils`), `tar`, `gzip`, and
 (AArch64, glibc 2.41). These are host build prerequisites; the sysroot and Zig
 binary are supplied by the builder and are not bundled in this repository.
 
-Clone the project repository and check out the latest GitHub-published source
-tag. The Store package is already at 0.3.4, but its source tag/release is not
-on GitHub yet, so the reproducible public checkout remains 0.3.3:
+Clone the project repository and check out the combined upstream/GUI release
+tag:
 
 ```sh
 git clone https://github.com/narcolo/meshcore-cardputer-zero.git meshcore-cardputer-zero
 cd meshcore-cardputer-zero
-git checkout v1.19.0-gui0.3.3
+git checkout v1.19.0-gui0.3.4
 ```
 
 Run the host SimRadio and LVGL tests:
@@ -354,7 +352,7 @@ packaging/cardputer-zero/package-release.sh \
   build-release-arm64/meshcore-native-linux-companion-real-radio \
   build-release-arm64/meshcore-linux-lvgl-app release-assets
 packaging/cardputer-zero-deb/build-full-deb.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz \
+  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz \
   release-assets
 ```
 
@@ -390,7 +388,7 @@ Run the disposable Full-package fresh-install and upgrade checks with:
 
 ```sh
 bash tests/test_cardputer_zero_deb_package.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz
+  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz
 ```
 
 The archive and Debian package are generated from the checked-out source and
