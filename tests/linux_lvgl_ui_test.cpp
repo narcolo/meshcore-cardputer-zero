@@ -726,8 +726,8 @@ int main(int argc, char** argv) {
     about_ui.setAppVersionForTest("v1.19.0-gui0.3.0");
     about_ui.setServiceState("Stopped", false, false, false);
     about_ui.key(UiKey::Service);
-    for (int i = 0; i < 7; ++i) about_ui.key(UiKey::Down);
-    assert(about_ui.serviceSelectionForTest() == 7);
+    for (int i = 0; i < 8; ++i) about_ui.key(UiKey::Down);
+    assert(about_ui.serviceSelectionForTest() == 8);
     assert(saveSimulatorScreenshot(out + "/setup-about-en-320x170.ppm"));
     assert(lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.3"));
     assert(!lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.0"));
@@ -738,9 +738,10 @@ int main(int argc, char** argv) {
     assert(saveSimulatorScreenshot(out + "/about-en-320x170.ppm"));
     about_ui.key(UiKey::Back);
     assert(about_ui.screen() == UiScreen::Service);
-    assert(about_ui.serviceSelectionForTest() == 7);
+    assert(about_ui.serviceSelectionForTest() == 8);
 
     // Polish localization changes both the Setup row and standard Esc footer.
+    about_ui.key(UiKey::Up);
     about_ui.key(UiKey::Up);
     about_ui.key(UiKey::Up);
     about_ui.key(UiKey::Enter); // Language row.
@@ -751,13 +752,14 @@ int main(int argc, char** argv) {
     about_ui.key(UiKey::Back);
     about_ui.key(UiKey::Down);
     about_ui.key(UiKey::Down);
-    assert(about_ui.serviceSelectionForTest() == 7);
+    about_ui.key(UiKey::Down);
+    assert(about_ui.serviceSelectionForTest() == 8);
     about_ui.key(UiKey::Enter);
     assert(about_ui.screen() == UiScreen::About);
     assert(saveSimulatorScreenshot(out + "/about-pl-320x170.ppm"));
     about_ui.key(UiKey::Back);
     assert(about_ui.screen() == UiScreen::Service);
-    assert(about_ui.serviceSelectionForTest() == 7);
+    assert(about_ui.serviceSelectionForTest() == 8);
   }
 
   // Radio profile, path hash and Flood scopes are separate menu entries,
@@ -2019,6 +2021,46 @@ int main(int argc, char** argv) {
   }
   {
     assert(uiDictionariesHaveSameKeys());
+    static constexpr std::string_view shortcut_headings[] = {
+        "shortcuts.section_navigation", "shortcuts.section_lists",
+        "shortcuts.section_messages", "shortcuts.section_opened",
+        "shortcuts.section_composer", "shortcuts.section_context",
+        "shortcuts.section_popup"};
+    bool malformed_shortcut_marks = false;
+    for (const UiLanguage language : {kEnglishLanguage, kPolishLanguage}) {
+      for (const auto key : uiTranslationKeys()) {
+        if (key.rfind("shortcuts.", 0) != 0) continue;
+        const bool heading = std::find(std::begin(shortcut_headings),
+            std::end(shortcut_headings), key) != std::end(shortcut_headings);
+        const std::string text = uiText(language, key);
+        size_t open_marks = 0;
+        size_t close_marks = 0;
+        for (size_t pos = 0; (pos = text.find("[[", pos)) != std::string::npos; pos += 2)
+          ++open_marks;
+        for (size_t pos = 0; (pos = text.find("]]", pos)) != std::string::npos; pos += 2)
+          ++close_marks;
+        if (open_marks != close_marks || (heading && open_marks != 0)) {
+          std::fprintf(stderr, "keyboard help shortcut markup invalid: %s\n",
+                       std::string(key).c_str());
+          malformed_shortcut_marks = true;
+        }
+      }
+    }
+    assert(!malformed_shortcut_marks);
+    assert(uiText(kPolishLanguage, "shortcuts.popup_keys") ==
+        "[[Enter]] otwórz · [[Esc]] zamknij · po 10\xC2\xA0s");
+    for (const std::string letters : {"ąćęłńóśźżĄĆĘŁŃÓŚŹŻ", "ГҐЄІЇЎгґєіїў"}) {
+      for (const unsigned char* p = reinterpret_cast<const unsigned char*>(letters.c_str()); *p;) {
+        uint32_t cp = *p++;
+        if (cp >= 0xC0) {
+          uint32_t continuation = cp < 0xE0 ? 1 : (cp < 0xF0 ? 2 : 3);
+          cp &= continuation == 1 ? 0x1F : continuation == 2 ? 0x0F : 0x07;
+          while (continuation--) cp = (cp << 6) | (*p++ & 0x3F);
+        }
+        lv_font_glyph_dsc_t dsc{};
+        assert(lv_font_get_glyph_dsc(&lv_font_montserrat_16, &dsc, cp, 0));
+      }
+    }
     assert(uiText(kEnglishLanguage, "tools.gnss") == "GNSS Status");
     assert(uiText(kPolishLanguage, "tools.gnss") == "Status GNSS");
     assert(!uiLanguages().empty());
@@ -3772,11 +3814,12 @@ int main(int argc, char** argv) {
   ui.key(UiKey::Back);
   ui.key(UiKey::Down); // Language row.
   ui.key(UiKey::Down); // GPS receiver.
-  ui.key(UiKey::Down); // About row.
+  ui.key(UiKey::Down); // Keyboard shortcuts.
+  ui.key(UiKey::Down); // About row is last.
   ui.key(UiKey::Enter);
   assert(ui.screen() == UiScreen::About);
   ui.key(UiKey::Back);
-  assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 7);
+  assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 8);
   ui.key(UiKey::Back);
   ui.key(UiKey::Enter); // Reopen the channel from the list.
   assert(ui.screen() == UiScreen::Conversation);
@@ -3795,12 +3838,132 @@ int main(int argc, char** argv) {
   ui.key(UiKey::Down);
   ui.key(UiKey::Down);
   ui.key(UiKey::Down);
+  ui.key(UiKey::Down);
   ui.key(UiKey::Enter);
   assert(ui.screen() == UiScreen::About);
   ui.key(UiKey::Back);
   ui.key(UiKey::Back);
   ui.key(UiKey::Enter);
   assert(ui.screen() == UiScreen::Conversation);
+
+  // Keyboard shortcuts is a scrollable Setup screen, preserves its Setup row
+  // on Esc, and exposes the first and last localized sections at native size.
+  {
+    auto verify_shortcuts = [&](const std::string& state, UiLanguage language,
+                                const std::string& first_heading,
+                                const std::string& last_heading,
+                                const std::string& message_list_line,
+                                const std::string& first_screenshot,
+                                const std::string& message_list_screenshot,
+                                const std::string& last_screenshot) {
+      std::filesystem::remove_all(state);
+      std::filesystem::create_directories(state);
+      if (language == kPolishLanguage) {
+        LanguageStore store(state + "/language");
+        std::string error;
+        assert(store.save(language, error));
+      }
+      FakeTransport shortcuts_io;
+      CompanionTools shortcuts_client(shortcuts_io);
+      CompanionUi shortcuts(shortcuts_client, {{0, "Public"}}, state, identity_a);
+      shortcuts.key(UiKey::Service);
+      for (int i = 0; i < 7; ++i) shortcuts.key(UiKey::Down);
+      assert(shortcuts.serviceSelectionForTest() == 7 &&
+             shortcuts.serviceSelectionVisibleForTest());
+      shortcuts.key(UiKey::Enter);
+      assert(shortcuts.screen() == UiScreen::KeyboardShortcuts);
+      assert(shortcuts.keyboardShortcutsBodyUses16PxForTest());
+      assert(shortcuts.keyboardShortcutsHasWrappedDescriptionForTest());
+      assert(shortcuts.keyboardShortcutsHighlightsUseThemeAccentForTest());
+      assert(lvTreeHasLabelText(lv_screen_active(), first_heading));
+      assert(saveSimulatorScreenshot(first_screenshot));
+      assert(shortcuts.keyboardShortcutsScrollForTest() == 0);
+      for (int i = 0; i < 60 &&
+           !shortcuts.keyboardShortcutsLabelVisibleForTest(message_list_line); ++i)
+        shortcuts.key(UiKey::Down);
+      assert(shortcuts.keyboardShortcutsLabelVisibleForTest(message_list_line));
+      assert(saveSimulatorScreenshot(message_list_screenshot));
+      shortcuts.key(UiKey::PageDown);
+      assert(shortcuts.keyboardShortcutsScrollForTest() > 0);
+      shortcuts.key(UiKey::End);
+      assert(shortcuts.keyboardShortcutsScrollBottomForTest() > 0 &&
+             shortcuts.keyboardShortcutsScrollForTest() ==
+                 shortcuts.keyboardShortcutsScrollBottomForTest());
+      assert(lvTreeHasLabelText(lv_screen_active(), last_heading));
+      assert(shortcuts.keyboardShortcutsLabelVisibleForTest(
+          uiText(language, "shortcuts.popup_keys")));
+      assert(shortcuts.keyboardShortcutsLabelVisibleForTest(
+          uiText(language, "shortcuts.popup_unread")));
+      assert(saveSimulatorScreenshot(last_screenshot));
+      shortcuts.key(UiKey::Home);
+      assert(shortcuts.keyboardShortcutsScrollForTest() == 0);
+      shortcuts.key(UiKey::Back);
+      assert(shortcuts.screen() == UiScreen::Service &&
+             shortcuts.serviceSelectionForTest() == 7);
+    };
+    verify_shortcuts(out + "/keyboard-shortcuts-en", kEnglishLanguage,
+        "Navigation", "Incoming message popup",
+        uiText(kEnglishLanguage, "shortcuts.message_pages"),
+        out + "/keyboard-shortcuts-en-320x170.ppm",
+        out + "/keyboard-shortcuts-message-list-en-320x170.ppm",
+        out + "/keyboard-shortcuts-last-page-en-320x170.ppm");
+    verify_shortcuts(out + "/keyboard-shortcuts-pl", kPolishLanguage,
+        "Nawigacja", "Powiadomienie o wiadomości",
+        uiText(kPolishLanguage, "shortcuts.message_pages"),
+        out + "/keyboard-shortcuts-pl-320x170.ppm",
+        out + "/keyboard-shortcuts-message-list-pl-320x170.ppm",
+        out + "/keyboard-shortcuts-last-page-pl-320x170.ppm");
+  }
+
+  // Setup puts Keyboard shortcuts immediately before About. The help uses
+  // the active theme accent for every marked binding and keeps the Polish
+  // body text on the 16 px Montserrat fallback chain.
+  {
+    auto capture_shortcuts = [&](UiTheme theme, UiLanguage language,
+                                 const std::string& suffix) {
+      const std::string state = out + "/keyboard-shortcuts-style-" + suffix;
+      std::filesystem::remove_all(state);
+      std::filesystem::create_directories(state);
+      std::string error;
+      assert(ThemeStore(state + "/theme").save(theme, error));
+      assert(LanguageStore(state + "/language").save(language, error));
+      FakeTransport io;
+      CompanionTools tools(io);
+      CompanionUi ui(tools, {{0, "Public"}}, state, identity_a);
+      ui.key(UiKey::Service);
+      for (int i = 0; i < 7; ++i) ui.key(UiKey::Down);
+      assert(ui.serviceSelectionForTest() == 7);
+      assert(ui.serviceSelectionVisibleForTest());
+      const std::string screenshot_prefix = out + "/keyboard-shortcuts-" + suffix;
+      ui.key(UiKey::Down); // About is last, directly after Keyboard shortcuts.
+      assert(ui.serviceSelectionForTest() == 8 && ui.serviceSelectionVisibleForTest());
+      assert(saveSimulatorScreenshot(screenshot_prefix + "-setup-320x170.ppm"));
+      ui.key(UiKey::Up);
+      ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::KeyboardShortcuts);
+      assert(ui.keyboardShortcutsBodyUses16PxForTest());
+      assert(ui.keyboardShortcutsHasWrappedDescriptionForTest());
+      assert(ui.keyboardShortcutsHighlightsUseThemeAccentForTest());
+      assert(saveSimulatorScreenshot(screenshot_prefix + "-first-320x170.ppm"));
+      ui.key(UiKey::End);
+      assert(ui.keyboardShortcutsLabelVisibleForTest(
+          uiText(language, "shortcuts.popup_keys")));
+      assert(ui.keyboardShortcutsLabelVisibleForTest(
+          uiText(language, "shortcuts.popup_unread")));
+      assert(saveSimulatorScreenshot(screenshot_prefix + "-last-320x170.ppm"));
+      ui.key(UiKey::Back);
+      assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 7);
+      ui.key(UiKey::Down);
+      assert(ui.serviceSelectionForTest() == 8 && ui.serviceSelectionVisibleForTest());
+      ui.key(UiKey::Enter);
+      assert(ui.screen() == UiScreen::About);
+      ui.key(UiKey::Back);
+      assert(ui.screen() == UiScreen::Service && ui.serviceSelectionForTest() == 8);
+    };
+    capture_shortcuts(UiTheme::Default, kEnglishLanguage, "en-default");
+    capture_shortcuts(UiTheme::Default, kPolishLanguage, "pl-default");
+    capture_shortcuts(UiTheme::Dusk, kEnglishLanguage, "en-dusk");
+  }
 
   // Polish Alt chords produce Unicode codepoints, do not move the message
   // selection, support uppercase, and leave normal typing restored on release.
@@ -6406,13 +6569,13 @@ int main(int argc, char** argv) {
         assert(theme_ui.serviceSelectionForTest() == 1);
         for (int i = 0; i < 6; ++i) theme_ui.key(UiKey::Down);
         assert(saveSimulatorScreenshot(prefix + "-setup-320x170.ppm"));
-        // About row is selected at the bottom of the scrollable Setup list.
+        // Keyboard shortcuts is now immediately before the final About row.
         assert(theme_ui.serviceSelectionVisibleForTest());
         assert(saveSimulatorScreenshot(prefix + "-setup-bottom-320x170.ppm"));
         theme_ui.key(UiKey::Up);
         theme_ui.key(UiKey::Up);
         theme_ui.key(UiKey::Up);
-        // Keyboard row.
+        // Keyboard settings row.
         theme_ui.key(UiKey::Enter);
         assert(theme_ui.screen() == UiScreen::KeyboardSettings);
         assert(saveSimulatorScreenshot(prefix + "-setup-keyboard-320x170.ppm"));
@@ -6865,7 +7028,7 @@ int main(int argc, char** argv) {
       ui.setAppVersionForTest("v1.19.0-gui0.3.3");
       ui.setStatusHeaderForTest({"12:34", 77, false, true});
       ui.key(UiKey::Right); ui.key(UiKey::Right); ui.key(UiKey::Right); // Setup
-      for (int i = 0; i < 7; ++i) ui.key(UiKey::Down); // About
+  for (int i = 0; i < 8; ++i) ui.key(UiKey::Down); // About is last.
       ui.key(UiKey::Enter);
       assert(ui.screen() == UiScreen::About);
       return saveSimulatorScreenshot(out + "/about-" + suffix + "-320x170.ppm");

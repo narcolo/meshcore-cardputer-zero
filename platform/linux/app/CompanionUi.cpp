@@ -1497,6 +1497,30 @@ void CompanionUi::key(UiKey key_value) {
     }
     return;
   }
+  if (screen_ == UiScreen::KeyboardShortcuts) {
+    if (key_value == UiKey::Back) {
+      keyboard_shortcuts_scroll_y_ = content_ ? lv_obj_get_scroll_y(content_) : 0;
+      keyboard_shortcuts_rendered_ = false;
+      screen_ = UiScreen::Service;
+      render();
+    } else if (content_ && (key_value == UiKey::Up || key_value == UiKey::Down ||
+                            key_value == UiKey::PageUp || key_value == UiKey::PageDown)) {
+      lv_obj_update_layout(content_);
+      const int amount = key_value == UiKey::PageUp || key_value == UiKey::PageDown ? 82 : 20;
+      const bool toward_top = key_value == UiKey::Up || key_value == UiKey::PageUp;
+      lv_obj_scroll_by_bounded(content_, 0, toward_top ? amount : -amount, LV_ANIM_OFF);
+      keyboard_shortcuts_scroll_y_ = lv_obj_get_scroll_y(content_);
+    } else if (content_ && key_value == UiKey::Home) {
+      lv_obj_scroll_to_y(content_, 0, LV_ANIM_OFF);
+      keyboard_shortcuts_scroll_y_ = 0;
+    } else if (content_ && key_value == UiKey::End) {
+      lv_obj_update_layout(content_);
+      lv_obj_scroll_to_y(content_, lv_obj_get_scroll_y(content_) +
+          lv_obj_get_scroll_bottom(content_), LV_ANIM_OFF);
+      keyboard_shortcuts_scroll_y_ = lv_obj_get_scroll_y(content_);
+    }
+    return;
+  }
   if (key_value == UiKey::Back && notification_return_state_ &&
       screen_ == UiScreen::Conversation) {
     restoreNotificationReturnState();
@@ -1827,10 +1851,10 @@ void CompanionUi::key(UiKey key_value) {
       return;
     }
     if (key_value == UiKey::Up) {
-      service_selection_ = service_selection_ == 0 ? 7 : service_selection_ - 1;
+      service_selection_ = service_selection_ == 0 ? 8 : service_selection_ - 1;
       render();
     } else if (key_value == UiKey::Down) {
-      service_selection_ = (service_selection_ + 1) % 8;
+      service_selection_ = (service_selection_ + 1) % 9;
       render();
     } else if (key_value == UiKey::Enter && !service_controls_busy_) {
       if (service_selection_ == 0) {
@@ -1871,6 +1895,9 @@ void CompanionUi::key(UiKey key_value) {
         render();
       } else if (service_selection_ == 6) {
         toggleSetupGps();
+      } else if (service_selection_ == 7) {
+        screen_ = UiScreen::KeyboardShortcuts;
+        render();
       } else {
         screen_ = UiScreen::About;
         render();
@@ -4832,6 +4859,8 @@ void CompanionUi::render() {
     repeater_status_scroll_y_ = lv_obj_get_scroll_y(content_);
   if (screen_ == UiScreen::RepeaterNeighbours && content_)
     repeater_neighbours_scroll_y_ = lv_obj_get_scroll_y(content_);
+  if (screen_ == UiScreen::KeyboardShortcuts && keyboard_shortcuts_rendered_ && content_)
+    keyboard_shortcuts_scroll_y_ = lv_obj_get_scroll_y(content_);
   if (content_) {
     lv_obj_delete(content_);
     content_ = nullptr;
@@ -4857,7 +4886,8 @@ void CompanionUi::render() {
 
   const bool top_level = screen_ == UiScreen::Channels || screen_ == UiScreen::Contacts ||
       screen_ == UiScreen::Tools || screen_ == UiScreen::Service ||
-      screen_ == UiScreen::KeyboardSettings || screen_ == UiScreen::LanguageSettings ||
+      screen_ == UiScreen::KeyboardSettings ||
+      screen_ == UiScreen::LanguageSettings ||
       screen_ == UiScreen::ThemeSettings;
   std::string header_title;
   if (screen_ == UiScreen::Channels) header_title = tr("nav.channels");
@@ -4878,6 +4908,8 @@ void CompanionUi::render() {
            screen_ == UiScreen::LanguageSettings || screen_ == UiScreen::ThemeSettings ||
            screen_ == UiScreen::About)
     header_title = tr("nav.setup");
+  else if (screen_ == UiScreen::KeyboardShortcuts)
+    header_title = tr("setup.shortcuts");
   else if (screen_ == UiScreen::CompanionMenu) header_title = tr("setup.companion");
   else if (screen_ == UiScreen::RepeaterDiscovery) header_title = tr("nav.repeater_discovery");
   else if (screen_ == UiScreen::GpsMenu) header_title = tr("tools.gps");
@@ -5005,7 +5037,7 @@ void CompanionUi::render() {
       screen_ == UiScreen::MessageRoute ||
       screen_ == UiScreen::SharePositionDestinations ||
       screen_ == UiScreen::KeyboardSettings || screen_ == UiScreen::LanguageSettings ||
-      screen_ == UiScreen::ThemeSettings) {
+      screen_ == UiScreen::ThemeSettings || screen_ == UiScreen::KeyboardShortcuts) {
     lv_obj_add_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
@@ -5042,6 +5074,7 @@ void CompanionUi::render() {
   else if (screen_ == UiScreen::RadioProfileResult) renderRadioProfileResult();
   else if (screen_ == UiScreen::About) renderAbout();
   else if (screen_ == UiScreen::KeyboardSettings) renderKeyboardSettings();
+  else if (screen_ == UiScreen::KeyboardShortcuts) renderKeyboardShortcuts();
   else if (screen_ == UiScreen::LanguageSettings) renderLanguageSettings();
   else if (screen_ == UiScreen::ThemeSettings) renderThemeSettings();
   else if (screen_ == UiScreen::MessageRoute) renderMessageRoute();
@@ -5133,6 +5166,7 @@ void CompanionUi::render() {
         screen_ == UiScreen::MessageRoute ? tr("hint.route_scroll") :
         screen_ == UiScreen::About ? tr("hint.back") :
         screen_ == UiScreen::Service ? tr("hint.setup") :
+        screen_ == UiScreen::KeyboardShortcuts ? tr("hint.keyboard_shortcuts") :
         screen_ == UiScreen::CompanionMenu ? tr("hint.companion_menu") :
         screen_ == UiScreen::GpsMenu ? tr("hint.gps_menu") :
         screen_ == UiScreen::RadioScopeRemoveConfirm ? tr("hint.region_remove_confirm") :
@@ -6278,7 +6312,7 @@ void CompanionUi::renderService() {
     if (!value.empty()) {
       const int measured_value = static_cast<int>(lv_text_get_width(
           value.c_str(), static_cast<uint32_t>(value.size()), &lv_font_montserrat_16, 0)) + 4;
-      if (index == 0 || index == 7) {
+      if (index == 0 || index == 8) {
         const int measured_title = static_cast<int>(lv_text_get_width(
             title.c_str(), static_cast<uint32_t>(title.size()), &lv_font_montserrat_16, 0));
         if (measured_value + measured_title + 5 <= 268) value_width = measured_value;
@@ -6309,11 +6343,121 @@ void CompanionUi::renderService() {
   row(5, tr("setup.language"), tr(uiLanguages()[uiLanguageIndex(language_)].label_key));
   row(6, tr("setup.gps"), tr((setup_gps_busy_ || setup_gps_status_pending_) ? "setup.working" :
       setup_gps_error_ ? "setup.error" : setup_gps_enabled_ ? "setup.gps_on" : "setup.off"));
-  row(7, tr("setup.about"), appBuildVersion());
+  row(7, tr("setup.shortcuts"), "");
+  row(8, tr("setup.about"), appBuildVersion());
   lv_obj_update_layout(content_);
   if (selected_row) {
     lv_obj_scroll_to_view(selected_row, LV_ANIM_OFF);
   }
+}
+
+void CompanionUi::renderKeyboardShortcuts() {
+  struct HelpLine {
+    const char* key;
+    bool heading;
+  };
+  static constexpr HelpLine lines[] = {
+      {"shortcuts.section_navigation", true},
+      {"shortcuts.navigation_directions", false},
+      {"shortcuts.navigation_aliases", false},
+      {"shortcuts.navigation_tabs", false},
+      {"shortcuts.navigation_tab_names", false},
+      {"shortcuts.navigation_select", false},
+      {"shortcuts.section_lists", true},
+      {"shortcuts.channels", false},
+      {"shortcuts.channels_actions", false},
+      {"shortcuts.contacts", false},
+      {"shortcuts.contacts_actions", false},
+      {"shortcuts.section_messages", true},
+      {"shortcuts.message_list", false},
+      {"shortcuts.message_pages", false},
+      {"shortcuts.message_bounds", false},
+      {"shortcuts.message_route", false},
+      {"shortcuts.section_opened", true},
+      {"shortcuts.opened_detail", false},
+      {"shortcuts.opened_route", false},
+      {"shortcuts.opened_route_page", false},
+      {"shortcuts.section_composer", true},
+      {"shortcuts.composer_edit", false},
+      {"shortcuts.composer_keys", false},
+      {"shortcuts.composer_arrows", false},
+      {"shortcuts.composer_modifiers", false},
+      {"shortcuts.composer_special_letters", false},
+      {"shortcuts.composer_fn", false},
+      {"shortcuts.composer_polish", false},
+      {"shortcuts.composer_symbols", false},
+      {"shortcuts.section_context", true},
+      {"shortcuts.context_ar", false},
+      {"shortcuts.context_r", false},
+      {"shortcuts.context_regions", false},
+      {"shortcuts.context_rescan", false},
+      {"shortcuts.context_refresh", false},
+      {"shortcuts.context_gps", false},
+      {"shortcuts.context_setup", false},
+      {"shortcuts.context_radio", false},
+      {"shortcuts.context_settings", false},
+      {"shortcuts.context_login", false},
+      {"shortcuts.section_popup", true},
+      {"shortcuts.popup_keys", false},
+      {"shortcuts.popup_unread", false},
+  };
+  int y = 2;
+  for (const HelpLine& line : lines) {
+    const bool heading = line.heading;
+    const std::string text = tr(line.key);
+    if (heading) {
+      lv_obj_t* item = label(content_, text.c_str(), 7, y, 296, 23,
+          &lv_font_montserrat_16, kAccent);
+      lv_label_set_long_mode(item, LV_LABEL_LONG_CLIP);
+      lv_obj_set_user_data(item, const_cast<char*>(line.key));
+      y += 27;
+      continue;
+    }
+
+    // Shortcut names are marked in the localized strings as [[key]]. Build
+    // spans at render time so every binding, alias, and modifier gets the
+    // same active-theme color while the explanation keeps the same font.
+    lv_obj_t* item = lv_spangroup_create(content_);
+    lv_obj_remove_style_all(item);
+    lv_obj_set_pos(item, 10, y);
+    lv_obj_set_width(item, 292);
+    lv_obj_set_height(item, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_font(item, &lv_font_montserrat_16, LV_PART_MAIN);
+    lv_obj_set_style_text_color(item, kText, LV_PART_MAIN);
+    lv_obj_set_style_text_line_space(item, 1, LV_PART_MAIN);
+    lv_spangroup_set_mode(item, LV_SPAN_MODE_BREAK);
+    lv_obj_set_user_data(item, const_cast<char*>(line.key));
+
+    size_t cursor = 0;
+    while (cursor < text.size()) {
+      const size_t marker = text.find("[[", cursor);
+      if (marker == std::string::npos) {
+        lv_span_t* span = lv_spangroup_new_span(item);
+        lv_span_set_text(span, text.substr(cursor).c_str());
+        break;
+      }
+      if (marker > cursor) {
+        lv_span_t* span = lv_spangroup_new_span(item);
+        lv_span_set_text(span, text.substr(cursor, marker - cursor).c_str());
+      }
+      const size_t close = text.find("]]", marker + 2);
+      if (close == std::string::npos) {
+        lv_span_t* span = lv_spangroup_new_span(item);
+        lv_span_set_text(span, text.substr(marker).c_str());
+        break;
+      }
+      lv_span_t* shortcut = lv_spangroup_new_span(item);
+      lv_span_set_text(shortcut, text.substr(marker + 2, close - marker - 2).c_str());
+      lv_style_set_text_color(lv_span_get_style(shortcut), kAccent);
+      cursor = close + 2;
+    }
+    lv_obj_update_layout(item);
+    const int height = std::max<int32_t>(20, lv_spangroup_get_expand_height(item, 292));
+    y += height + 5;
+  }
+  lv_obj_update_layout(content_);
+  lv_obj_scroll_to_y(content_, keyboard_shortcuts_scroll_y_, LV_ANIM_OFF);
+  keyboard_shortcuts_rendered_ = true;
 }
 
 void CompanionUi::renderCompanionMenu() {

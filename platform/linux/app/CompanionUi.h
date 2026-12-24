@@ -42,6 +42,7 @@ enum class UiScreen { Channels, ChannelManagement, Contacts, Tools, RepeaterDisc
                       RadioSetupDiscoveryConfirm, RadioSetupDiscoveryResults,
                       RadioSetupReview, RadioSetupResult, RadioProfileEditor,
                       RadioProfileConfirm, RadioProfileResult, KeyboardSettings,
+                      KeyboardShortcuts,
                       LanguageSettings, ThemeSettings, About, MessageRoute };
 enum class UiKey { Up, Down, Left, Right, Enter, Send, Back, Backspace, Delete, Tab, PageUp, PageDown, Home, End, Actions, Service, Refresh, ViewRoute };
 enum class ServiceAction { None, Start, Stop, Enable, Disable };
@@ -204,6 +205,85 @@ class CompanionUi {
   UiTheme theme() const { return theme_; }
   size_t themeSelection() const { return theme_selection_; }
   size_t serviceSelectionForTest() const { return service_selection_; }
+  int32_t keyboardShortcutsScrollForTest() const {
+    return screen_ == UiScreen::KeyboardShortcuts && content_ ? lv_obj_get_scroll_y(content_) : -1;
+  }
+  int32_t keyboardShortcutsScrollBottomForTest() const {
+    return screen_ == UiScreen::KeyboardShortcuts && content_
+        ? lv_obj_get_scroll_y(content_) + lv_obj_get_scroll_bottom(content_) : -1;
+  }
+  bool keyboardShortcutsLabelVisibleForTest(const std::string& text) const {
+    if (screen_ != UiScreen::KeyboardShortcuts || !content_) return false;
+    lv_area_t viewport{};
+    lv_obj_get_coords(content_, &viewport);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(content_); ++i) {
+      lv_obj_t* child = lv_obj_get_child(content_, i);
+      const char* key = static_cast<const char*>(lv_obj_get_user_data(child));
+      const bool matches = key && text == uiText(language_, key);
+      if (!matches && !lv_obj_check_type(child, &lv_label_class)) continue;
+      const char* value = lv_obj_check_type(child, &lv_label_class)
+          ? lv_label_get_text(child) : nullptr;
+      if (!matches && (!value || text != value)) continue;
+      lv_area_t area{};
+      lv_obj_get_coords(child, &area);
+      return area.y1 >= viewport.y1 && area.y2 <= viewport.y2 && area.y2 < 143;
+    }
+    return false;
+  }
+  bool keyboardShortcutsBodyUses16PxForTest() const {
+    if (screen_ != UiScreen::KeyboardShortcuts || !content_) return false;
+    size_t body_count = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(content_); ++i) {
+      lv_obj_t* child = lv_obj_get_child(content_, i);
+      if (!lv_obj_check_type(child, &lv_spangroup_class)) continue;
+      ++body_count;
+      if (lv_obj_get_style_text_font(child, LV_PART_MAIN) != &lv_font_montserrat_16)
+        return false;
+    }
+    return body_count > 0;
+  }
+  bool keyboardShortcutsHasWrappedDescriptionForTest() const {
+    if (screen_ != UiScreen::KeyboardShortcuts || !content_) return false;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(content_); ++i) {
+      lv_obj_t* child = lv_obj_get_child(content_, i);
+      if (lv_obj_check_type(child, &lv_spangroup_class) &&
+          lv_obj_get_height(child) > lv_spangroup_get_max_line_height(child)) return true;
+    }
+    return false;
+  }
+  bool keyboardShortcutsHighlightsUseThemeAccentForTest() const {
+    if (screen_ != UiScreen::KeyboardShortcuts || !content_) return false;
+    const lv_color_t expected = lv_color_hex(uiPalette(theme_).accent);
+    size_t marked_lines = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(content_); ++i) {
+      lv_obj_t* child = lv_obj_get_child(content_, i);
+      if (!lv_obj_check_type(child, &lv_spangroup_class)) continue;
+      const char* key = static_cast<const char*>(lv_obj_get_user_data(child));
+      if (!key) return false;
+      const std::string text = uiText(language_, key);
+      size_t expected_marks = 0;
+      size_t pos = 0;
+      while ((pos = text.find("[[", pos)) != std::string::npos) {
+        ++expected_marks;
+        pos += 2;
+      }
+      if (expected_marks == 0) continue;
+      size_t colored_spans = 0;
+      for (uint32_t span_index = 0; span_index < lv_spangroup_get_span_count(child);
+           ++span_index) {
+        const lv_span_t* span = lv_spangroup_get_child(child, static_cast<int32_t>(span_index));
+        lv_style_value_t color{};
+        if (span && lv_style_get_prop(lv_span_get_style(const_cast<lv_span_t*>(span)),
+              LV_STYLE_TEXT_COLOR, &color) == LV_STYLE_RES_FOUND &&
+            lv_color_to_u32(color.color) == lv_color_to_u32(expected)) {
+          ++colored_spans;
+        }
+      }
+      if (colored_spans < expected_marks) return false;
+      ++marked_lines;
+    }
+    return marked_lines > 0;
+  }
   size_t companionMenuSelectionForTest() const { return companion_menu_selection_; }
   size_t gpsMenuSelectionForTest() const { return gps_menu_selection_; }
   size_t radioSetupMenuSelectionForTest() const { return radio_setup_menu_selection_; }
@@ -397,6 +477,7 @@ class CompanionUi {
   void renderRadioSetupMenu();
   void renderRadioProfileOptions();
   void renderKeyboardSettings();
+  void renderKeyboardShortcuts();
   void renderLanguageSettings();
   void renderThemeSettings();
   void renderAbout();
@@ -706,6 +787,8 @@ class CompanionUi {
   std::string channel_region_error_key_;
   std::string channel_send_blocked_key_;
   size_t service_selection_ = 0;
+  int32_t keyboard_shortcuts_scroll_y_ = 0;
+  bool keyboard_shortcuts_rendered_ = false;
   size_t companion_menu_selection_ = 0;
   size_t gps_menu_selection_ = 0;
   size_t radio_setup_menu_selection_ = 0;

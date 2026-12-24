@@ -103,6 +103,44 @@ the third-party notices for details.
 
 The Cardputer Zero contribution notice is in `NOTICE-CARDPUTER-ZERO.txt`.
 
+## Keyboard shortcuts
+
+Open **Setup → Keyboard shortcuts** for the on-device reference. In menus,
+**F/X** move up/down and **Z/C** move left/right; the arrow keys are aliases.
+On the four main screens, **Z/C** or Left/Right changes tabs. Enter opens or
+confirms, and Esc goes back or cancels.
+
+- **Channels:** F/X or Up/Down selects a channel; Enter opens it; A starts
+  adding a channel; R starts channel removal.
+- **Contacts:** F/X or Up/Down selects a contact; Enter opens its conversation;
+  A opens contact actions.
+- **Channel message list:** F/X or Up/Down moves one message. K/Home selects
+  the first, L/Page Up moves up four, M/Page Down moves down four, and N/End
+  selects the last. V opens View route for the selected channel message.
+- **Opened message:** Enter starts a reply; V opens View route. Up/Down and
+  Page Up/Page Down scroll; Home/End go to the ends. Esc returns.
+- **Composer:** Tab opens editing; Enter inserts a line break; Shift+Enter
+  sends; Esc leaves editing and saves the draft. Arrows move the text cursor,
+  and Backspace/Delete erase. Letters including K, L, M, N, S and V type
+  normally. Shift or Caps Lock selects uppercase. Fn+F/X/Z/C moves the cursor.
+  With the Polish Programmer layout, Alt+A/C/E/L/N/O/S/X/Z enters Polish
+  letters; on the built-in Cardputer keyboard, Blue Sym enters its printed
+  punctuation.
+- **Context actions:** S opens Setup; while reading a channel it opens Channel
+  settings. A adds a channel or opens contact actions. R removes a channel or
+  saved region, rescans repeater discovery, or refreshes repeater Status,
+  Neighbours, and GNSS Status, depending on the screen. V is View route in a
+  channel message list or opened message. These keys remain ordinary text in
+  the composer.
+- **Radio and login forms:** Enter edits/selects or confirms. In the radio
+  profile editor, Tab finishes the current edit; Esc cancels it. In the custom
+  repeater login form, Tab switches between the password and Remember option.
+- **Incoming message popup:** Enter opens the exact message shown; Esc closes
+  it. The popup also closes after 10 seconds without changing unread state.
+- **Keyboard shortcuts help:** F/X or Up/Down scrolls by a line; Page Up/Page
+  Down scrolls by a page; Home/End go to the first/last section; Esc returns
+  to the same Setup row.
+
 ## Feedback
 
 This Linux port of MeshCore was developed with substantial AI assistance and
