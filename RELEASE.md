@@ -24,3 +24,8 @@ It will automatically build firmware when one of the following tag formats are p
 - Create release tags only on the approved, versioned commit already merged to
   `cardputer-zero`. Build the stripped ARM64 `.deb` from that tag and verify
   that its package manifest names the same commit.
+- Update the README overview and “What's new” section, `app-builder.json`
+  Store summary and description, GUI changelog, and GitHub release notes
+  together. Check the README and Store copy against the published listing, and
+  add a GitHub download link only after verifying that the exact source tag,
+  release, and asset exist on GitHub.

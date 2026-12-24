@@ -1,13 +1,19 @@
 # CardputerZero GUI changelog
 
-## 0.3.4 — `v1.19.0-gui0.3.4` release candidate
+## 0.3.4 — Cardputer Zero App Store update
 
+- Added **K/L/M/N** navigation in channel message history: first message, page
+  up, page down, and last message. The selected row stays visible and Enter
+  opens it as usual.
+- Added **Setup → Keyboard shortcuts**, a scrollable reference for the
+  context-sensitive bindings, including keys that remain text in the composer.
+- Added **Setup → Alerts** with independent **Popups** and **Wake screen**
+  controls. Channel settings can turn both visual alerts off for one channel.
 - Added **Setup → Alerts → Sound** with **All messages**, **Direct messages
-  only**, and **Off**. The default keeps the existing chime behavior; Direct
-  messages only includes DMs sent through private channels.
-- The selected sound mode is stored in the shared user configuration and is
-  applied by Companion to subsequent messages even when the GUI is closed.
-  Changing the mode does not require restarting Companion.
+  only**, and **Off**. All messages preserves the previous chime behavior.
+  Direct messages only keeps sound for DMs and silences all channel messages,
+  including private channels. The shared preference applies while the GUI is
+  closed and does not require a Companion restart.
 - Added the Polish **Tylko DM** label.
 
 ## 0.3.3 — `v1.19.0-gui0.3.3` release candidate
@@ -32,6 +38,11 @@
 - The candidate was tested on Cardputer Zero with the phone disconnected from
   BLE. Concurrent BLE scope changes were not tested; this GUI-only candidate
   does not include the separate Linux Companion bridge work.
+
+## 0.3.2.1 — smaller package reissue
+
+- Reissued the 0.3.2 Full package with a smaller download size. The GUI feature
+  set and behavior are the same as 0.3.2; this was a packaging change only.
 
 ## 0.3.1 — `v1.19.0-gui0.3.1` local review candidate
 
@@ -90,5 +101,6 @@ Since GUI 0.1.0 / the published `.6` release:
 - About now displays the upstream Companion version, CardputerZero release,
   and independent GUI version.
 
-This changelog describes GUI changes. The GUI `0.3.4` release candidate pairs
-with Companion `1.19.0`; exact-package validation remains pending.
+This changelog describes GUI changes. The App Store package at GUI `0.3.4`
+pairs with Companion `1.19.0`. The corresponding GitHub source tag and release
+are not currently present on GitHub.

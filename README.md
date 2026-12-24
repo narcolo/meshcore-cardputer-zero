@@ -1,14 +1,42 @@
 # MeshCore for M5 CardputerZero
 
-MeshCore Companion runs in the background, even when the GUI is closed. Use
-M5 CardputerZero as a standalone Bluetooth LE companion for the official MeshCore
-mobile app: send and receive LoRa messages from your phone even if you never
-open the local AppLaunch interface. The optional keyboard-first LVGL GUI runs
-on Debian Linux/ARM64 with the M5Stack CAP LoRa-1262 and fits the 320×170 display.
+MeshCore messaging with a background Bluetooth LE Companion that starts at
+boot. Connect from the official MeshCore mobile app over BLE, even while the
+on-device GUI is closed. Open MeshCore from AppLaunch to use the keyboard-driven
+GUI directly.
 
-This release candidate pairs upstream MeshCore Companion 1.19.0 with GUI 0.3.4.
-The package and listing are prepared for App Store review; publication status is
-shown in the release channel where the package is obtained.
+A fresh install starts Companion immediately and enables it at boot. Upgrades
+preserve the existing service and autostart settings. The Radio setup wizard
+guides you through node name, radio profile, path hash length, and region
+settings; each setting can also be edited separately. In **Setup → Radio setup
+→ Region Scope**, discover regions from nearby repeaters or add them by name,
+remove saved regions, and set or clear the outgoing default. Inside a channel,
+press **S** to choose a saved region for that channel’s outgoing messages or
+follow Companion’s default. Received channel messages show route details when
+available; **V** opens the recorded route. **Tools → GPS** provides GNSS status,
+position sharing, and confirmed one-time GPS coordinates in Flood and Zero-hop
+Adverts. Position is never added automatically.
+
+Requires an M5 Cardputer Zero, CAP LoRa-1262, and a suitable antenna.
+
+The App Store currently lists GUI `0.3.4` (`1.19.0.gui0.3.4`). The matching
+GitHub source tag and release are not present on GitHub yet, so the manual
+download below remains the published `0.3.3` package.
+
+## What's new in GUI 0.3.4
+
+- Navigate channel history with **K/L/M/N**: first message, page up, page down,
+  and last message. Open **Setup → Keyboard shortcuts** for the complete
+  context-sensitive key guide.
+- In **Setup → Alerts**, control popups and screen wake independently. A
+  channel can turn both visual alerts off without muting sound.
+- In **Setup → Alerts → Sound**, choose **All messages**, **Direct messages
+  only**, or **Off**. Direct messages only keeps sound for DMs and silences all
+  channel messages, including private channels. The setting also applies while
+  the GUI is closed.
+
+See the [GUI changelog](docs/CHANGELOG_GUI.md) and [detailed GUI 0.3.4 release
+notes](docs/RELEASE_NOTES_v1.19.0-gui0.3.4.md).
 
 This is a native Linux adaptation of the official Companion, not a separate
 mesh implementation. The Companion owns one `MyMesh` instance, identity,
@@ -31,14 +59,15 @@ editor in English and Polish: [`docs/screenshots/store-v0.7/`](docs/screenshots/
 
 ## Release
 
-The **`v1.19.0-gui0.3.4`** App Store candidate is based on official MeshCore
+The Store package **`1.19.0.gui0.3.4`** is based on official MeshCore
 Companion **v1.19.0**, upstream tag
 [`companion-v1.19.0`](https://github.com/meshcore-dev/MeshCore/tree/companion-v1.19.0),
 commit [`a2921870ce519bc05db29e1a8aa6d717ba19624c`](https://github.com/meshcore-dev/MeshCore/commit/a2921870ce519bc05db29e1a8aa6d717ba19624c).
 The public release line consists of this upstream base plus Cardputer Zero
-integration commits; it does not carry the private development history. GUI
-0.3.4 is the App Store update candidate. The latest GitHub release remains GUI
-0.3.3 until its release assets are published separately.
+integration commits; it does not carry the private development history. The
+App Store lists GUI 0.3.4. GitHub still has only the 0.3.3 release: the exact
+0.3.4 source tag and release are not present there yet. Do not use a GitHub
+download link for 0.3.4 until those refs and assets exist.
 
 ### Included features
 
@@ -66,20 +95,6 @@ integration commits; it does not carry the private development history. GUI
 Channel send acceptance means that the local Companion accepted the command;
 it does not prove radio delivery. A direct message is marked Delivered only
 when its matching protocol acknowledgement is received.
-
-### What's new in GUI 0.3.4
-
-- **Setup → Alerts → Sound** offers **All messages**, **Direct messages only**,
-  and **Off**. All messages keeps the existing chime behavior; Direct messages
-  only includes DMs sent through private channels.
-- The preference is shared with the Linux Companion and applies to subsequent
-  messages even when the GUI is closed. No Companion restart is needed.
-- Earlier GUI updates added full-screen message notifications, per-channel
-  Region selection, View route, saved Region Scope management, and Sym
-  punctuation input.
-
-See [`docs/RELEASE_NOTES_v1.19.0-gui0.3.4.md`](docs/RELEASE_NOTES_v1.19.0-gui0.3.4.md)
-for the release notes.
 
 - **Setup → Radio setup** opens **Wizard**, **Radio profile**, **Path hash
   length**, and **Region Scope**. The wizard reviews all proposed values before
@@ -154,7 +169,7 @@ or want to suggest an improvement, please [open a GitHub issue](https://github.c
 
 ### Cardputer Zero App Store — recommended
 
-Open **App Store**, find **MeshCore for M5 CardputerZero**, and choose
+Open **App Store**, find **MeshCore Companion**, and choose
 **Install** on a fresh device or **Update** on an existing installation. The
 Full package installs the GUI and Companion together. On a fresh install, it
 starts Companion immediately and enables it at boot. On an update, the
@@ -166,7 +181,7 @@ the GUI.
 
 ### Manual .deb installation
 
-After the release is published, download the Full ARM64 package from the
+The latest published GitHub package is GUI 0.3.3. Download the Full ARM64 package from the
 [`v1.19.0-gui0.3.3` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.3):
 
 `meshcore-companion_1.19.0.gui0.3.3_arm64.deb`
@@ -286,12 +301,14 @@ C/C++ toolchain, `pkg-config`, `readelf` (from `binutils`), `tar`, `gzip`, and
 (AArch64, glibc 2.41). These are host build prerequisites; the sysroot and Zig
 binary are supplied by the builder and are not bundled in this repository.
 
-Clone the project repository and check out the combined upstream/GUI release tag:
+Clone the project repository and check out the latest GitHub-published source
+tag. The Store package is already at 0.3.4, but its source tag/release is not
+on GitHub yet, so the reproducible public checkout remains 0.3.3:
 
 ```sh
 git clone https://github.com/narcolo/meshcore-cardputer-zero.git meshcore-cardputer-zero
 cd meshcore-cardputer-zero
-git checkout v1.19.0-gui0.3.4
+git checkout v1.19.0-gui0.3.3
 ```
 
 Run the host SimRadio and LVGL tests:
@@ -337,7 +354,7 @@ packaging/cardputer-zero/package-release.sh \
   build-release-arm64/meshcore-native-linux-companion-real-radio \
   build-release-arm64/meshcore-linux-lvgl-app release-assets
 packaging/cardputer-zero-deb/build-full-deb.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz \
+  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz \
   release-assets
 ```
 
@@ -373,7 +390,7 @@ Run the disposable Full-package fresh-install and upgrade checks with:
 
 ```sh
 bash tests/test_cardputer_zero_deb_package.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz
+  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz
 ```
 
 The archive and Debian package are generated from the checked-out source and
