@@ -5,10 +5,10 @@ ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 source "$ROOT/packaging/cardputer-zero-deb/versioning.sh"
 meshcore_load_versions "$ROOT"
 [[ "$MESHCORE_UPSTREAM_VERSION" == 1.19.0 ]]
-[[ "$MESHCORE_GUI_VERSION" == 0.3.3 ]]
-[[ "$MESHCORE_RELEASE_TAG" == v1.19.0-gui0.3.3 ]]
-[[ "$MESHCORE_RELEASE_TITLE" == 'MeshCore 1.19.0 · GUI 0.3.3' ]]
-[[ "$MESHCORE_DEBIAN_VERSION" == 1.19.0.gui0.3.3 ]]
+[[ "$MESHCORE_GUI_VERSION" == 0.3.4 ]]
+[[ "$MESHCORE_RELEASE_TAG" == v1.19.0-gui0.3.4 ]]
+[[ "$MESHCORE_RELEASE_TITLE" == 'MeshCore 1.19.0 · GUI 0.3.4' ]]
+[[ "$MESHCORE_DEBIAN_VERSION" == 1.19.0.gui0.3.4 ]]
 [[ "$MESHCORE_PACKAGE_REVISION" == 0 ]]
 meshcore_check_app_builder_version "$ROOT"
 
@@ -22,11 +22,11 @@ must_upgrade() {
   }
 }
 
-must_upgrade 1.19.0.gui0.2.1 1.19.0.gui0.3.3
-must_upgrade 1.19.0.gui0.3.0 1.19.0.gui0.3.3
+must_upgrade 1.19.0.gui0.3.3 1.19.0.gui0.3.4
+must_upgrade 1.19.0.gui0.2.1 1.19.0.gui0.3.4
 must_upgrade 1.19.0.gui0.2.1 1.19.0.gui0.2.2
 must_upgrade 1.19.0.gui0.2.9 1.19.0.gui0.2.10
-must_upgrade 1.19.0.gui0.3.3 1.20.0.gui0.3.3
+must_upgrade 1.19.0.gui0.3.4 1.20.0.gui0.3.4
 must_upgrade 1.19.0.gui0.2.1 1.19.0.gui0.2.1-1
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/meshcore-version-test.XXXXXX")"
@@ -39,12 +39,12 @@ cp "$ROOT/platform/linux/app/gui-version" "$TMP/platform/linux/app/"
 cp "$ROOT/app-builder.json" "$TMP/app-builder.json"
 printf '1\n' > "$TMP/packaging/cardputer-zero-deb/package-revision"
 meshcore_load_versions "$TMP"
-[[ "$MESHCORE_DEBIAN_VERSION" == 1.19.0.gui0.3.3-1 ]]
-[[ "$MESHCORE_RELEASE_TAG" == v1.19.0-gui0.3.3-pkg1 ]]
-[[ "$MESHCORE_RELEASE_TITLE" == 'MeshCore 1.19.0 · GUI 0.3.3 · package revision 1' ]]
-[[ "$MESHCORE_INSTALL_VERSION" == 1.19.0-gui0.3.3-pkg1 ]]
+[[ "$MESHCORE_DEBIAN_VERSION" == 1.19.0.gui0.3.4-1 ]]
+[[ "$MESHCORE_RELEASE_TAG" == v1.19.0-gui0.3.4-pkg1 ]]
+[[ "$MESHCORE_RELEASE_TITLE" == 'MeshCore 1.19.0 · GUI 0.3.4 · package revision 1' ]]
+[[ "$MESHCORE_INSTALL_VERSION" == 1.19.0-gui0.3.4-pkg1 ]]
 meshcore_set_app_builder_version "$TMP"
 meshcore_check_app_builder_version "$TMP"
-[[ "$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP/app-builder.json")" == 1.19.0.gui0.3.3-1 ]]
+[[ "$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$TMP/app-builder.json")" == 1.19.0.gui0.3.4-1 ]]
 
 echo "Independent version derivation and Debian upgrade ordering passed."

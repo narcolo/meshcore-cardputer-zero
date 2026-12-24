@@ -6,7 +6,7 @@ mobile app: send and receive LoRa messages from your phone even if you never
 open the local AppLaunch interface. The optional keyboard-first LVGL GUI runs
 on Debian Linux/ARM64 with the M5Stack CAP LoRa-1262 and fits the 320×170 display.
 
-This release candidate pairs upstream MeshCore Companion 1.19.0 with GUI 0.3.3.
+This release candidate pairs upstream MeshCore Companion 1.19.0 with GUI 0.3.4.
 The package and listing are prepared for App Store review; publication status is
 shown in the release channel where the package is obtained.
 
@@ -31,14 +31,14 @@ editor in English and Polish: [`docs/screenshots/store-v0.7/`](docs/screenshots/
 
 ## Release
 
-The **`v1.19.0-gui0.3.3`** App Store candidate is based on official MeshCore
+The **`v1.19.0-gui0.3.4`** App Store candidate is based on official MeshCore
 Companion **v1.19.0**, upstream tag
 [`companion-v1.19.0`](https://github.com/meshcore-dev/MeshCore/tree/companion-v1.19.0),
 commit [`a2921870ce519bc05db29e1a8aa6d717ba19624c`](https://github.com/meshcore-dev/MeshCore/commit/a2921870ce519bc05db29e1a8aa6d717ba19624c).
 The public release line consists of this upstream base plus Cardputer Zero
-integration commits; it does not carry the private development history. The
-Full package is prepared for the Cardputer Zero App Store and the GitHub
-release; neither publication is complete yet.
+integration commits; it does not carry the private development history. GUI
+0.3.4 is the App Store update candidate. The latest GitHub release remains GUI
+0.3.3 until its release assets are published separately.
 
 ### Included features
 
@@ -67,15 +67,18 @@ Channel send acceptance means that the local Companion accepted the command;
 it does not prove radio delivery. A direct message is marked Delivered only
 when its matching protocol acknowledgement is received.
 
-### What's new in GUI 0.3.3
+### What's new in GUI 0.3.4
 
-- New channel messages and DMs can show a full-screen notification. If the display is asleep, a new message wakes it and shows the notification even when that channel is already open.
-- Enter opens the exact message, Esc closes the popup, and it expires after 10 seconds. Notifications preserve the current view and draft, show `+N` for bursts while keeping the first message as the target, and stay quiet during reconnect backfill.
-- Increased notification text to 22 px with matching Polish and Cyrillic glyphs;
-  notifications use the existing 14×14 emoji artwork. Earlier GUI versions added per-channel Region selection, View route,
-  saved Region Scope management, and Sym punctuation input.
+- **Setup → Alerts → Sound** offers **All messages**, **Direct messages only**,
+  and **Off**. All messages keeps the existing chime behavior; Direct messages
+  only includes DMs sent through private channels.
+- The preference is shared with the Linux Companion and applies to subsequent
+  messages even when the GUI is closed. No Companion restart is needed.
+- Earlier GUI updates added full-screen message notifications, per-channel
+  Region selection, View route, saved Region Scope management, and Sym
+  punctuation input.
 
-See [`docs/RELEASE_NOTES_v1.19.0-gui0.3.3.md`](docs/RELEASE_NOTES_v1.19.0-gui0.3.3.md)
+See [`docs/RELEASE_NOTES_v1.19.0-gui0.3.4.md`](docs/RELEASE_NOTES_v1.19.0-gui0.3.4.md)
 for the release notes.
 
 - **Setup → Radio setup** opens **Wizard**, **Radio profile**, **Path hash
@@ -91,7 +94,7 @@ for the release notes.
   saved Advert location policy.
 - Setup groups service controls under **Companion**. The first row toggles
   **Start now** / **Stop now**; the second controls **Start on boot**.
-- About reports Companion `1.19.0` and GUI `0.3.3` separately. GUI versioning rules are documented in
+- About reports Companion `1.19.0` and GUI `0.3.4` separately. GUI versioning rules are documented in
   [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md); the feature list is in
   [`docs/CHANGELOG_GUI.md`](docs/CHANGELOG_GUI.md).
 
@@ -288,7 +291,7 @@ Clone the project repository and check out the combined upstream/GUI release tag
 ```sh
 git clone https://github.com/narcolo/meshcore-cardputer-zero.git meshcore-cardputer-zero
 cd meshcore-cardputer-zero
-git checkout v1.19.0-gui0.3.3
+git checkout v1.19.0-gui0.3.4
 ```
 
 Run the host SimRadio and LVGL tests:
@@ -334,7 +337,7 @@ packaging/cardputer-zero/package-release.sh \
   build-release-arm64/meshcore-native-linux-companion-real-radio \
   build-release-arm64/meshcore-linux-lvgl-app release-assets
 packaging/cardputer-zero-deb/build-full-deb.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz \
+  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz \
   release-assets
 ```
 
@@ -370,7 +373,7 @@ Run the disposable Full-package fresh-install and upgrade checks with:
 
 ```sh
 bash tests/test_cardputer_zero_deb_package.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.3-full-linux-aarch64.tar.gz
+  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz
 ```
 
 The archive and Debian package are generated from the checked-out source and
@@ -382,7 +385,7 @@ The upstream Companion version, independent GUI version, and optional Debian
 package revision are tracked separately in `packaging/cardputer-zero-deb/`
 and `platform/linux/app/gui-version`. CMake and the packaging scripts derive
 the tag and package version from those inputs. About shows Companion `1.19.0`
-and GUI `0.3.3`. See [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md).
+and GUI `0.3.4`. See [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md).
 
 ## Updating to a newer upstream release
 

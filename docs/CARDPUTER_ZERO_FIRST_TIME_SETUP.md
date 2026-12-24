@@ -1,6 +1,6 @@
 # First-time setup on CardputerZero
 
-This guide describes the `v1.19.0-gui0.3.3` review candidate. It is not a claim
+This guide describes the `v1.19.0-gui0.3.4` review candidate. It is not a claim
 that the candidate App Store package has been built or published. The English and Polish
 labels below are the labels used by the current GUI.
 

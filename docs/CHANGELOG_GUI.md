@@ -1,5 +1,15 @@
 # CardputerZero GUI changelog
 
+## 0.3.4 — `v1.19.0-gui0.3.4` release candidate
+
+- Added **Setup → Alerts → Sound** with **All messages**, **Direct messages
+  only**, and **Off**. The default keeps the existing chime behavior; Direct
+  messages only includes DMs sent through private channels.
+- The selected sound mode is stored in the shared user configuration and is
+  applied by Companion to subsequent messages even when the GUI is closed.
+  Changing the mode does not require restarting Companion.
+- Added the Polish **Tylko DM** label.
+
 ## 0.3.3 — `v1.19.0-gui0.3.3` release candidate
 
 - Added full-screen incoming-message notifications for live channel messages and
@@ -80,5 +90,5 @@ Since GUI 0.1.0 / the published `.6` release:
 - About now displays the upstream Companion version, CardputerZero release,
   and independent GUI version.
 
-This changelog describes GUI changes. The GUI `0.3.3` release candidate pairs
+This changelog describes GUI changes. The GUI `0.3.4` release candidate pairs
 with Companion `1.19.0`; exact-package validation remains pending.

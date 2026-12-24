@@ -917,7 +917,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 9; ++i) about_ui.key(UiKey::Down);
     assert(about_ui.serviceSelectionForTest() == 9);
     assert(saveSimulatorScreenshot(out + "/setup-about-en-320x170.ppm"));
-    assert(lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.3"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.4"));
     assert(!lvTreeHasLabelText(lv_screen_active(), "v1.19.0-gui0.3.0"));
     about_ui.key(UiKey::Enter);
     assert(about_ui.screen() == UiScreen::About);
@@ -7206,7 +7206,7 @@ int main(int argc, char** argv) {
     assert(appReleaseInfo("v1.19.0-gui0.2.1-pkg1").companion_version == "1.19.0");
     assert(appReleaseInfo("v1.19.0-gui0.3.0-pkg1").companion_version == "1.19.0");
     assert(appReleaseInfo("v1.19.0-cardputer-zero.7").companion_version == "1.19.0");
-    assert(appGuiVersion() == "0.3.3");
+    assert(appGuiVersion() == "0.3.4");
     assert(uiDictionariesHaveSameKeys());
     auto render_about = [&](UiLanguage language, const std::string& suffix) {
       const std::string state = out + "/about-version-" + suffix;
@@ -7217,7 +7217,7 @@ int main(int argc, char** argv) {
       FakeTransport io;
       CompanionTools tools(io);
       CompanionUi ui(tools, {{0, "Public"}}, state, identity_a);
-      ui.setAppVersionForTest("v1.19.0-gui0.3.3");
+      ui.setAppVersionForTest("v1.19.0-gui0.3.4");
       ui.setStatusHeaderForTest({"12:34", 77, false, true});
       ui.key(UiKey::Right); ui.key(UiKey::Right); ui.key(UiKey::Right); // Setup
       for (int i = 0; i < 9; ++i) ui.key(UiKey::Down); // About is last.

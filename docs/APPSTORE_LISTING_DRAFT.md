@@ -1,4 +1,4 @@
-# App Store listing draft — v1.19.0-gui0.3.3 review
+# App Store listing draft — v1.19.0-gui0.3.4
 
 **Title:** MeshCore for M5 CardputerZero
 
@@ -12,11 +12,10 @@
 
 **Source repository:** https://github.com/narcolo/meshcore-cardputer-zero
 
-**Candidate versions:** Debian/AppBuilder `1.19.0.gui0.3.3`; About
-`v1.19.0-gui0.3.3`; GUI `0.3.3`; upstream Companion `1.19.0`.
+**Candidate versions:** Debian/AppBuilder `1.19.0.gui0.3.4`; About
+`v1.19.0-gui0.3.4`; GUI `0.3.4`; upstream Companion `1.19.0`.
 
-**Review status:** Local candidate only. Developer Center validation and exact
-package acceptance remain pending. The current listing form has no dedicated
+**Review status:** App Store update candidate for the existing `meshcore-companion` listing. The exact package must pass the Developer Center checker before submission. The current listing form has no dedicated
 release-notes field, so the “What's new” section is part of the full
 description. Keep the GitHub link in Source repository; do not add a duplicate
 README link to the description.
@@ -45,16 +44,13 @@ Tools → GPS contains GNSS Status and Share my position. Flood Advert and
 Zero-hop Advert can include one current GPS fix after explicit confirmation.
 Coordinates are not added to ordinary messages or Adverts automatically.
 
-### What's new in GUI 0.3.3
+### What's new in GUI 0.3.4
 
-- New incoming messages show a full-screen preview. It wakes the display, opens
-  the exact message with Enter, or closes with Esc, and dismisses after 10 seconds.
-- A burst keeps the first preview and shows how many additional messages arrived;
-  reconnect backfill does not create notifications.
-- Larger 22 px notification text includes matching Polish and Cyrillic letters
-  and emoji.
-- Earlier GUI updates added per-channel outgoing Region selection, View route,
-  saved Region Scope management, and built-in Sym punctuation input.
+- **Setup → Alerts → Sound** now offers All messages, Direct messages only, and Off.
+- Direct messages only plays for DMs, including messages sent through private channels. Off silences incoming-message chimes.
+- The preference is shared with the Linux Companion and applies while the GUI is closed, without restarting Companion.
+
+Earlier GUI updates added per-channel outgoing Region selection, View route, saved Region Scope management, built-in Sym punctuation input, and full-screen incoming-message notifications.
 
 **Hardware required:** M5 CardputerZero running Linux/ARM64, CAP LoRa-1262,
 and a suitable LoRa antenna. Radio settings must match the intended mesh
@@ -82,7 +78,7 @@ nawet bez otwierania lokalnego interfejsu AppLaunch. Usługa MeshCore Companion
 działa w tle także po zamknięciu GUI. Przy włączonym Autostarcie Companion
 uruchamia się po starcie systemu; GUI nie uruchamia się automatycznie.
 
-GUI 0.3.3 dodaje pełnoekranowe powiadomienia o nowych wiadomościach. Powiadomienie wybudza ekran, otwiera wskazaną wiadomość klawiszem Enter lub zamyka się klawiszem Esc i znika po 10 sekundach. Kolejne wiadomości w serii są oznaczane jako +N, a synchronizacja po ponownym połączeniu nie wyświetla powiadomień. Większy tekst obsługuje polskie i cyrylickie znaki oraz emoji. Wcześniejsze wersje GUI dodały wybór regionu dla kanału, View route, zarządzanie Region Scope i interpunkcję Sym. Wymagany sprzęt: M5 CardputerZero, CAP LoRa-1262 i antena LoRa.
+GUI 0.3.4 dodaje w Ustawienia → Alerty → Dźwięk tryby Wszystkie wiadomości, Tylko DM i Wył. Tryb Tylko DM odtwarza dźwięk dla wiadomości prywatnych, także w prywatnych kanałach. Wył. wycisza dźwięk nowych wiadomości. Ustawienie działa również po zamknięciu GUI i nie wymaga restartu Companion. Wcześniejsze wersje GUI dodały wybór regionu dla kanału, View route, zarządzanie Region Scope, interpunkcję Sym i pełnoekranowe powiadomienia. Wymagany sprzęt: M5 CardputerZero, CAP LoRa-1262 i antena LoRa.
 
 ## Screenshots
 

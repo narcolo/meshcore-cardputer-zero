@@ -551,6 +551,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
         ${MC}/platform/linux/app/CompanionTools.cpp
         ${MC}/platform/linux/app/ChannelHistoryStore.cpp
         ${MC}/platform/linux/app/ChannelRegionStore.cpp
+        ${MC}/platform/linux/app/ChannelMessageScope.cpp
         ${MC}/platform/linux/app/DirectMessageHistoryStore.cpp
         ${MC}/platform/linux/app/RepeaterLoginStore.cpp
         ${MC}/platform/linux/app/DisplaySleepControl.cpp
@@ -568,6 +569,9 @@ if(MESHCORE_LINUX_TCP_TESTS)
         ${MC}/platform/linux/thirdparty/crypto/Crypto.cpp
         ${MC}/platform/linux/thirdparty/crypto/Hash.cpp
         ${MC}/platform/linux/thirdparty/crypto/SHA256.cpp
+        ${MC}/platform/linux/thirdparty/crypto/BlockCipher.cpp
+        ${MC}/platform/linux/thirdparty/crypto/AESCommon.cpp
+        ${MC}/platform/linux/thirdparty/crypto/AES128.cpp
         ${MC}/platform/linux/app/CompanionUi.cpp)
       target_include_directories(linux-lvgl-tcp-live-test PRIVATE
         ${MC}/platform/linux/app
