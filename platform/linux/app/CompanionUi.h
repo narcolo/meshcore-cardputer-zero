@@ -14,6 +14,7 @@
 #include "LanguageStore.h"
 #include "ThemeStore.h"
 #include "VisualAlertStore.h"
+#include "../audio/IncomingChimeSettings.h"
 #include "RepeaterLoginStore.h"
 #include <lvgl.h>
 
@@ -319,6 +320,12 @@ class CompanionUi {
   bool channelAlertHintWrapsForTest() const;
   bool visualAlertPopupsForTest() const { return visual_alert_settings_.popups; }
   bool visualAlertWakeForTest() const { return visual_alert_settings_.wake_screen; }
+  meshcore_linux::audio::IncomingSoundMode incomingSoundModeForTest() const {
+    return incoming_sound_mode_;
+  }
+  const std::string& incomingSoundSettingsPathForTest() const {
+    return incoming_chime_settings_store_.path();
+  }
   std::string effectiveChannelRegionForTest() const;
   std::string headerRegionForTest() const;
   size_t channelRegionPickerSelectionForTest() const { return channel_region_selection_; }
@@ -635,6 +642,9 @@ class CompanionUi {
   KnownFloodScopeStore known_scope_store_;
   std::map<std::string, std::string> channel_region_preferences_;
   VisualAlertSettings visual_alert_settings_;
+  meshcore_linux::audio::IncomingChimeSettingsStore incoming_chime_settings_store_;
+  meshcore_linux::audio::IncomingSoundMode incoming_sound_mode_ =
+      meshcore_linux::audio::IncomingSoundMode::AllMessages;
   std::string visual_alert_error_;
   std::string channel_region_store_error_;
   std::string active_flood_scope_name_;

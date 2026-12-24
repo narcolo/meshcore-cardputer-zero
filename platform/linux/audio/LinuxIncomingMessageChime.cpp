@@ -11,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <cstdio>
+#include <utility>
 
 extern char** environ;
 
@@ -25,6 +26,11 @@ void closeIfOpen(int fd) {
 } // namespace
 
 LinuxIncomingMessageChime::~LinuxIncomingMessageChime() { stop(); }
+
+LinuxIncomingMessageChime::LinuxIncomingMessageChime(std::string settings_path,
+    std::function<void()> playback_for_test)
+    : playback_for_test_(std::move(playback_for_test)),
+      settings_store_(std::move(settings_path)) {}
 
 bool LinuxIncomingMessageChime::start() {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -53,6 +59,8 @@ void LinuxIncomingMessageChime::stop() {
     if (!started_) return;
     stopping_ = true;
     pending_ = false;
+    pending_channel_ = false;
+    pending_direct_ = false;
   }
   wake_.notify_one();
   if (worker_.joinable()) worker_.join();
@@ -62,26 +70,20 @@ void LinuxIncomingMessageChime::stop() {
   pcm_.clear();
 }
 
-void LinuxIncomingMessageChime::onQueued(MyMesh::IncomingQueueKind kind,
-                                         uint8_t text_type) noexcept {
+void LinuxIncomingMessageChime::onQueued(bool direct_message, uint8_t text_type) noexcept {
   // CLI requests/replies also use the Companion's contact-message queue.
   // Only user-authored plain and signed-plain DMs should make a sound.
-  if (kind == MyMesh::IncomingQueueKind::Direct &&
+  if (direct_message &&
       text_type != TXT_TYPE_PLAIN && text_type != TXT_TYPE_SIGNED_PLAIN) return;
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!started_ || stopping_ || pending_ || playing_) return;
+    if (!started_ || stopping_ || playing_) return;
     pending_ = true;
-    pending_kind_ = kind;
+    if (!direct_message) pending_channel_ = true;
+    else pending_direct_ = true;
   }
   wake_.notify_one();
-}
-
-void LinuxIncomingMessageChime::queueCallback(void* context,
-                                              MyMesh::IncomingQueueKind kind,
-                                              uint8_t text_type) noexcept {
-  if (context) static_cast<LinuxIncomingMessageChime*>(context)->onQueued(kind, text_type);
 }
 
 void LinuxIncomingMessageChime::workerMain() {
@@ -98,13 +100,23 @@ void LinuxIncomingMessageChime::workerMain() {
     const auto until = std::chrono::steady_clock::now() + kBurstWindow;
     wake_.wait_until(lock, until, [&] { return stopping_; });
     if (stopping_) break;
-    const auto kind = pending_kind_;
+    const bool channel = pending_channel_;
+    const bool direct = pending_direct_;
     pending_ = false;
+    pending_channel_ = false;
+    pending_direct_ = false;
     playing_ = true;
     lock.unlock();
-    std::fprintf(stderr, "Playing retained incoming %s message chime.\n",
-                 kind == MyMesh::IncomingQueueKind::Channel ? "channel" : "direct");
-    playPcm();
+    std::string settings_error;
+    const IncomingSoundMode mode = settings_store_.load(settings_error);
+    const bool should_play = mode == IncomingSoundMode::AllMessages ||
+        (mode == IncomingSoundMode::DirectMessagesOnly && direct);
+    if (should_play) {
+      std::fprintf(stderr, "Playing retained incoming %s message chime.\n",
+                   direct ? (channel ? "channel/direct" : "direct") : "channel");
+      if (playback_for_test_) playback_for_test_();
+      else playPcm();
+    }
     lock.lock();
     playing_ = false;
   }

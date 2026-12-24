@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <ctime>
 #include <fcntl.h>
 #include <fstream>
@@ -629,6 +630,8 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
       theme_store_(state_directory.empty() ? std::string() : state_directory + "/theme"),
       visual_alert_store_((state_directory.empty() ? ChannelHistoryStore::defaultDirectory()
                                                     : state_directory) + "/visual-alerts"),
+      incoming_chime_settings_store_(state_directory.empty()
+          ? std::string() : state_directory + "/incoming-sound-mode"),
       history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       direct_history_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
       repeater_login_store_(state_directory.empty() ? ChannelHistoryStore::defaultDirectory() : state_directory),
@@ -646,6 +649,8 @@ CompanionUi::CompanionUi(CompanionTools& companion, std::vector<Channel> channel
   language_selection_ = uiLanguageIndex(language_);
   theme_ = theme_store_.load();
   visual_alert_settings_ = visual_alert_store_.load(visual_alert_error_);
+  std::string incoming_sound_error;
+  incoming_sound_mode_ = incoming_chime_settings_store_.load(incoming_sound_error);
   known_flood_scopes_ = known_scope_store_.load(scope_settings_error_);
   std::string channel_region_error;
   channel_region_preferences_ = channel_region_store_.load(channel_region_error);
@@ -1978,13 +1983,27 @@ void CompanionUi::key(UiKey key_value) {
       screen_ = UiScreen::Service;
       render();
     } else if (key_value == UiKey::Up || key_value == UiKey::Down) {
-      alerts_settings_selection_ = key_value == UiKey::Up ? 0 : 1;
+      if (key_value == UiKey::Up && alerts_settings_selection_ > 0) --alerts_settings_selection_;
+      if (key_value == UiKey::Down && alerts_settings_selection_ < 2) ++alerts_settings_selection_;
       render();
     } else if (key_value == UiKey::Enter) {
-      auto updated = visual_alert_settings_;
-      if (alerts_settings_selection_ == 0) updated.popups = !updated.popups;
-      else updated.wake_screen = !updated.wake_screen;
-      saveVisualAlertSettings(updated);
+      if (alerts_settings_selection_ == 2) {
+        auto updated = static_cast<unsigned>(incoming_sound_mode_);
+        updated = (updated + 1) % 3;
+        const auto mode = static_cast<meshcore_linux::audio::IncomingSoundMode>(updated);
+        std::string error;
+        if (incoming_chime_settings_store_.save(mode, error)) {
+          incoming_sound_mode_ = mode;
+          visual_alert_error_.clear();
+        } else {
+          visual_alert_error_ = "alerts.sound_save_failed";
+        }
+      } else {
+        auto updated = visual_alert_settings_;
+        if (alerts_settings_selection_ == 0) updated.popups = !updated.popups;
+        else updated.wake_screen = !updated.wake_screen;
+        saveVisualAlertSettings(updated);
+      }
       render();
     }
     return;
@@ -5107,8 +5126,7 @@ void CompanionUi::render() {
   lv_obj_set_style_bg_opa(content_, LV_OPA_TRANSP, 0);
   lv_obj_clear_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
   if (screen_ == UiScreen::Service || screen_ == UiScreen::CompanionMenu ||
-      screen_ == UiScreen::GpsMenu || screen_ == UiScreen::RadioSetupMenu ||
-      screen_ == UiScreen::AlertsSettings) {
+      screen_ == UiScreen::GpsMenu || screen_ == UiScreen::RadioSetupMenu) {
     lv_obj_add_flag(content_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);
@@ -6466,9 +6484,29 @@ void CompanionUi::renderAlertsSettings() {
   };
   row(0, "alerts.popups", visual_alert_settings_.popups);
   row(1, "alerts.wake_screen", visual_alert_settings_.wake_screen);
+  auto* item = lv_obj_create(content_);
+  lv_obj_remove_style_all(item);
+  lv_obj_set_pos(item, 1, 1 + 2 * kMenuRowStep);
+  lv_obj_set_size(item, 308, kMenuRowHeight);
+  const bool selected = alerts_settings_selection_ == 2;
+  stylePanel(item, selected ? kFocus : kRow);
+  lv_obj_set_style_border_color(item, selected ? kAccent : kLine, 0);
+  lv_obj_set_style_border_width(item, selected ? 2 : 1, 0);
+  label(item, selected ? ">" : " ", 5, 2, 18, 20, &lv_font_montserrat_16, kAccent);
+  label(item, tr("alerts.sound").c_str(), 27, 2, 96, 20, &lv_font_montserrat_16, kText);
+  const char* sound_value = incoming_sound_mode_ == meshcore_linux::audio::IncomingSoundMode::AllMessages
+      ? "alerts.sound_all" : incoming_sound_mode_ == meshcore_linux::audio::IncomingSoundMode::DirectMessagesOnly
+      ? "alerts.sound_direct" : "alerts.sound_off";
+  auto* sound = label(item, tr(sound_value).c_str(), 126, 2, 173, 20,
+      &lv_font_montserrat_12, selected ? kAccent : kMuted);
+  lv_obj_set_style_text_align(sound, LV_TEXT_ALIGN_RIGHT, 0);
   if (!visual_alert_error_.empty())
-    label(content_, tr(visual_alert_error_.c_str()).c_str(), 7, 62, 296, 20,
+    label(content_, tr(visual_alert_error_.c_str()).c_str(), 7, 92, 296, 20,
           &lv_font_montserrat_12, kError);
+  // All three rows fit at 320x170. Keep the first row below the status header
+  // even if this screen follows another screen that scrolled its content.
+  lv_obj_scroll_to_y(root_, 0, LV_ANIM_OFF);
+  lv_obj_scroll_to_y(content_, 0, LV_ANIM_OFF);
 }
 
 void CompanionUi::renderKeyboardShortcuts() {

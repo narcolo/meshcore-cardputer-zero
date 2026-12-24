@@ -614,9 +614,22 @@ static void testChannelRegionSettings(const std::string& out) {
 }
 
 static void testVisualAlertSettings(const std::string& out) {
+  {
+    FakeTransport path_io;
+    CompanionTools path_client(path_io);
+    CompanionUi environment_ui(path_client, {{0, "Public"}});
+    meshcore_linux::audio::IncomingChimeSettingsStore companion_store;
+    assert(environment_ui.incomingSoundSettingsPathForTest() == companion_store.path());
+  }
   const std::string settings_state = out + "/visual-alert-settings-en";
   std::filesystem::remove_all(settings_state);
   std::filesystem::create_directories(settings_state);
+  assert(uiText(kEnglishLanguage, "alerts.sound") == "Sound");
+  assert(uiText(kEnglishLanguage, "alerts.sound_all") == "All messages");
+  assert(uiText(kEnglishLanguage, "alerts.sound_direct") == "Direct messages only");
+  assert(uiText(kPolishLanguage, "alerts.sound") == "Dźwięk");
+  assert(uiText(kPolishLanguage, "alerts.sound_all") == "Wszystkie wiadomości");
+  assert(uiText(kPolishLanguage, "alerts.sound_direct") == "Tylko DM");
   {
     FakeTransport io;
     CompanionTools client(io);
@@ -633,17 +646,29 @@ static void testVisualAlertSettings(const std::string& out) {
     ui.key(UiKey::Down);
     ui.key(UiKey::Enter); // Wake screen Off independently.
     assert(!ui.visualAlertPopupsForTest() && !ui.visualAlertWakeForTest());
+    ui.key(UiKey::Down);
+    assert(saveSimulatorScreenshot(out + "/alerts-sound-en-320x170.ppm"));
+    assert(ui.incomingSoundModeForTest() == meshcore_linux::audio::IncomingSoundMode::AllMessages);
+    ui.key(UiKey::Enter);
+    assert(ui.incomingSoundModeForTest() == meshcore_linux::audio::IncomingSoundMode::DirectMessagesOnly);
   }
   {
     FakeTransport io;
     CompanionTools client(io);
     CompanionUi restarted(client, {{0, "Public"}}, settings_state, std::vector<uint8_t>(32, 0x78));
     assert(!restarted.visualAlertPopupsForTest() && !restarted.visualAlertWakeForTest());
+    assert(restarted.incomingSoundModeForTest() == meshcore_linux::audio::IncomingSoundMode::DirectMessagesOnly);
     restarted.key(UiKey::Service);
     for (int i = 0; i < 7; ++i) restarted.key(UiKey::Down);
     restarted.key(UiKey::Enter);
     restarted.key(UiKey::Enter); // Restore Popups without changing Wake.
     assert(restarted.visualAlertPopupsForTest() && !restarted.visualAlertWakeForTest());
+    restarted.key(UiKey::Down);
+    restarted.key(UiKey::Down);
+    restarted.key(UiKey::Enter);
+    assert(restarted.incomingSoundModeForTest() == meshcore_linux::audio::IncomingSoundMode::Off);
+    restarted.key(UiKey::Enter);
+    assert(restarted.incomingSoundModeForTest() == meshcore_linux::audio::IncomingSoundMode::AllMessages);
   }
 
   const std::string polish_state = out + "/visual-alert-settings-pl";
@@ -660,6 +685,9 @@ static void testVisualAlertSettings(const std::string& out) {
     ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::AlertsSettings);
     assert(saveSimulatorScreenshot(out + "/alerts-pl-320x170.ppm"));
+    ui.key(UiKey::Down);
+    ui.key(UiKey::Down);
+    assert(saveSimulatorScreenshot(out + "/alerts-sound-pl-320x170.ppm"));
   }
 
   const std::string channel_state = out + "/visual-alert-channel-settings";

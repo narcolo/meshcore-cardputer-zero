@@ -5,6 +5,11 @@
 #include "LinuxIncomingMessageChime.h"
 namespace {
 meshcore_linux::audio::LinuxIncomingMessageChime incoming_message_chime;
+void incoming_message_chime_callback(void* context, MyMesh::IncomingQueueKind kind,
+                                     uint8_t text_type) {
+  if (context) static_cast<meshcore_linux::audio::LinuxIncomingMessageChime*>(context)->onQueued(
+      kind == MyMesh::IncomingQueueKind::Direct, text_type);
+}
 }
 #endif
 #if defined(SIM_PLATFORM) && defined(MESHCORE_LINUX_TCP)
@@ -226,7 +231,7 @@ void setup() {
   // every subsequently retained message can trigger the Linux audio worker.
   incoming_message_chime.start();
   the_mesh.setIncomingQueueCallback(&incoming_message_chime,
-      &meshcore_linux::audio::LinuxIncomingMessageChime::queueCallback);
+      &incoming_message_chime_callback);
 #endif
 #else
   #error "need to define filesystem"

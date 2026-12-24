@@ -285,6 +285,7 @@ else()
     find_package(Threads REQUIRED)
     target_sources(meshcore-native-linux-companion-real-radio PRIVATE
       ${MC}/platform/linux/audio/ChisperC7.cpp
+      ${MC}/platform/linux/audio/IncomingChimeSettings.cpp
       ${MC}/platform/linux/audio/LinuxIncomingMessageChime.cpp)
     target_include_directories(meshcore-native-linux-companion-real-radio PRIVATE
       ${MC}/platform/linux/audio ${MC}/examples/companion_radio)
@@ -347,6 +348,7 @@ if(MESHCORE_LINUX_LVGL)
     ${MC}/platform/linux/app/UiTheme.cpp
     ${MC}/platform/linux/app/ThemeStore.cpp
     ${MC}/platform/linux/app/VisualAlertStore.cpp
+    ${MC}/platform/linux/audio/IncomingChimeSettings.cpp
     ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
     ${MC}/platform/linux/app/UiLocalization.cpp
     ${MC}/platform/linux/app/CompactStatusHeader.cpp
@@ -423,6 +425,19 @@ if(MESHCORE_LINUX_TCP_TESTS)
     ${MC}/platform/linux/audio/ChisperC7.cpp)
   target_include_directories(linux-notification-chime-test PRIVATE ${MC})
   add_test(NAME linux-notification-chime COMMAND linux-notification-chime-test)
+  add_executable(linux-incoming-chime-settings-test
+    ${MC}/tests/linux_incoming_chime_settings_test.cpp
+    ${MC}/platform/linux/audio/ChisperC7.cpp
+    ${MC}/platform/linux/audio/IncomingChimeSettings.cpp
+    ${MC}/platform/linux/audio/LinuxIncomingMessageChime.cpp)
+  find_package(Threads REQUIRED)
+  target_include_directories(linux-incoming-chime-settings-test PRIVATE
+    ${MC} ${MC}/src ${MC}/examples/companion_radio ${MC}/platform/linux/audio
+    ${MC}/platform/linux/arduino_shim)
+  target_compile_options(linux-incoming-chime-settings-test PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-include;${MC}/platform/linux/arduino_shim/Arduino.h>)
+  target_link_libraries(linux-incoming-chime-settings-test PRIVATE Threads::Threads)
+  add_test(NAME linux-incoming-chime-settings COMMAND linux-incoming-chime-settings-test)
   add_executable(linux-notification-chime-preview
     ${MC}/tools/linux/notification_chime_preview.cpp
     ${MC}/platform/linux/audio/ChisperC7.cpp)
@@ -503,6 +518,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
       ${MC}/platform/linux/app/UiTheme.cpp
       ${MC}/platform/linux/app/ThemeStore.cpp
       ${MC}/platform/linux/app/VisualAlertStore.cpp
+      ${MC}/platform/linux/audio/IncomingChimeSettings.cpp
       ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
       ${MC}/platform/linux/app/UiLocalization.cpp
       ${MC}/platform/linux/app/CompactStatusHeader.cpp
@@ -543,6 +559,7 @@ if(MESHCORE_LINUX_TCP_TESTS)
         ${MC}/platform/linux/app/UiTheme.cpp
         ${MC}/platform/linux/app/ThemeStore.cpp
         ${MC}/platform/linux/app/VisualAlertStore.cpp
+        ${MC}/platform/linux/audio/IncomingChimeSettings.cpp
         ${MC}/platform/linux/app/KnownFloodScopeStore.cpp
         ${MC}/platform/linux/app/UiLocalization.cpp
         ${MC}/platform/linux/app/CompactStatusHeader.cpp
