@@ -1,7 +1,7 @@
-# AppStore submission checklist — v1.19.0-gui0.3.4
+# AppStore submission checklist — v1.19.0-gui0.3.5
 
-Candidate versions: Debian `1.19.0.gui0.3.4`, About
-`v1.19.0-gui0.3.4`, GUI `0.3.4`, upstream Companion `1.19.0`. Permanent
+Candidate versions: Debian `1.19.0.gui0.3.5`, About
+`v1.19.0-gui0.3.5`, GUI `0.3.5`, upstream Companion `1.19.0`. Permanent
 share code: `MCZP`. Record the exact package path, size, and checksum below
 before submission.
 
@@ -33,7 +33,7 @@ Do not submit until the following are checked on the exact final `.deb` and stoc
 
 ## Submission
 
-- [ ] Include the GUI 0.3.4 What's new text in the detailed App Store description; the current Developer Center listing form has no separate release-notes field.
+- [ ] Include the GUI 0.3.5 What's new text in the detailed App Store description; the current Developer Center listing form has no separate release-notes field.
 - [ ] Review exact checker output and physical test evidence.
 - [ ] Obtain approval of listing and package.
 - [ ] Submit the package through Developer Center. For a first app, follow its current review process, including any required real-device demonstration video.

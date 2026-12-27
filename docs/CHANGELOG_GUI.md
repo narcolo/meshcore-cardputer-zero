@@ -1,3 +1,23 @@
+## 0.3.5 — `v1.19.0-gui0.3.5` release
+
+- Incoming channel messages can retain multiple distinct received routes. **V**
+  opens the route list, sorted by most recent reception; each entry shows the
+  last relay, hop count, known relay count, and receiver SNR. Enter opens that
+  route's ordered hop path. Repeated receptions update the matching path
+  instead of adding another message or route row.
+- Outgoing channel messages show local radio TX status and the number of
+  distinct last-hop relays heard by this device. **V** opens the relay list and
+  its recorded paths. Heard relays are reception information, not delivery
+  confirmation.
+- Outgoing direct messages show **Sending**, **Sending (attempt N/M)**,
+  **Delivered**, or **Failed** (localized in Polish). The GUI retries while it
+  awaits a matching recipient acknowledgement, keeps one history row per send,
+  and accepts a matching late acknowledgement after the final attempt.
+- Direct-message retry limits count the initial attempt: up to eight attempts
+  for shorter messages, or four for messages above the existing UTF-8 encoded
+  length boundary. The receiver's duplicate handling keeps retries from
+  creating duplicate visible messages.
+
 # CardputerZero GUI changelog
 
 ## 0.3.4 — Cardputer Zero App Store update
@@ -101,6 +121,4 @@ Since GUI 0.1.0 / the published `.6` release:
 - About now displays the upstream Companion version, CardputerZero release,
   and independent GUI version.
 
-This changelog describes GUI changes. The App Store package at GUI `0.3.4`
-pairs with Companion `1.19.0`. The source tag and GitHub release are published
-at [`v1.19.0-gui0.3.4`](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4).
+This changelog describes GUI changes. The App Store package at GUI `0.3.5` pairs with Companion `1.19.0`.

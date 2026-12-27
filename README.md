@@ -19,7 +19,7 @@ Adverts. Position is never added automatically.
 
 Requires an M5 Cardputer Zero, CAP LoRa-1262, and a suitable antenna.
 
-The App Store and GitHub release list GUI `0.3.4` (`1.19.0.gui0.3.4`). The
+The App Store and GitHub release list GUI `0.3.5` (`1.19.0.gui0.3.5`). The
 release tag points to the exact source commit recorded in the verified Store
 package manifest.
 
@@ -38,20 +38,20 @@ These 320×170 LVGL simulator captures use fictional channels and messages.
 See the [Setup screen](docs/screenshots/release/setup-320x170.png) and the
 [radio setup screenshots in English and Polish](docs/screenshots/store-v0.7/).
 
-## What's new in GUI 0.3.4
+## What's new in GUI 0.3.5
 
-- Navigate channel history with **K/L/M/N**: first message, page up, page down,
-  and last message. Open **Setup → Keyboard shortcuts** for the complete
-  context-sensitive key guide.
-- In **Setup → Alerts**, control popups and screen wake independently. A
-  channel can turn both visual alerts off without muting sound.
-- In **Setup → Alerts → Sound**, choose **All messages**, **Direct messages
-  only**, or **Off**. Direct messages only keeps sound for DMs and silences all
-  channel messages, including private channels. The setting also applies while
-  the GUI is closed.
-
-See the [GUI changelog](docs/CHANGELOG_GUI.md) and [detailed GUI 0.3.4 release
-notes](docs/RELEASE_NOTES_v1.19.0-gui0.3.4.md).
+- View multiple recorded routes for one received channel message. Press **V**
+  to compare last relays, hop counts, and receiver SNR, then open a route to
+  inspect its ordered path.
+- Outgoing channel messages show local radio transmission status and the
+  number of distinct relays heard back. Press **V** for relay details. Heard
+  relays describe receptions at this device; they are not delivery
+  confirmation.
+- Outgoing direct messages show their delivery state and retry automatically
+  while awaiting a matching recipient acknowledgement. A late matching
+  acknowledgement can still update the original message.
+See the [GUI changelog](docs/CHANGELOG_GUI.md) and [detailed GUI 0.3.5 release
+notes](docs/RELEASE_NOTES_v1.19.0-gui0.3.5.md).
 
 This is a native Linux adaptation of the official Companion, not a separate
 mesh implementation. The Companion owns one `MyMesh` instance, identity,
@@ -61,14 +61,14 @@ second radio or Companion instance.
 
 ## Release
 
-The Store package **`1.19.0.gui0.3.4`** is based on official MeshCore
+The Store package **`1.19.0.gui0.3.5`** is based on official MeshCore
 Companion **v1.19.0**, upstream tag
 [`companion-v1.19.0`](https://github.com/meshcore-dev/MeshCore/tree/companion-v1.19.0),
 commit [`a2921870ce519bc05db29e1a8aa6d717ba19624c`](https://github.com/meshcore-dev/MeshCore/commit/a2921870ce519bc05db29e1a8aa6d717ba19624c).
 The public release line consists of this upstream base plus Cardputer Zero
 integration commits; it does not carry the private development history. The
-[published GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4)
-contains the Full ARM64 package and checksum for GUI 0.3.4.
+[published GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.5)
+contains the Full ARM64 package and checksum for GUI 0.3.5.
 
 ### Included features
 
@@ -110,7 +110,7 @@ when its matching protocol acknowledgement is received.
   saved Advert location policy.
 - Setup groups service controls under **Companion**. The first row toggles
   **Start now** / **Stop now**; the second controls **Start on boot**.
-- About reports Companion `1.19.0` and GUI `0.3.4` separately. GUI versioning rules are documented in
+- About reports Companion `1.19.0` and GUI `0.3.5` separately. GUI versioning rules are documented in
   [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md); the feature list is in
   [`docs/CHANGELOG_GUI.md`](docs/CHANGELOG_GUI.md).
 
@@ -183,14 +183,14 @@ the GUI.
 ### Manual .deb installation
 
 Download the Full ARM64 package from the
-[`v1.19.0-gui0.3.4` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4):
+[`v1.19.0-gui0.3.5` GitHub release](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.5):
 
-`meshcore-companion_1.19.0.gui0.3.4_arm64.deb`
+`meshcore-companion_1.19.0.gui0.3.5_arm64.deb`
 
 Save it in `~/Downloads` and install it on the Cardputer Zero:
 
 ```sh
-sudo apt install "$HOME/Downloads/meshcore-companion_1.19.0.gui0.3.4_arm64.deb"
+sudo apt install "$HOME/Downloads/meshcore-companion_1.19.0.gui0.3.5_arm64.deb"
 ```
 
 After installation, open **MeshCore** from **AppLaunch**. The release includes
@@ -308,7 +308,7 @@ tag:
 ```sh
 git clone https://github.com/narcolo/meshcore-cardputer-zero.git meshcore-cardputer-zero
 cd meshcore-cardputer-zero
-git checkout v1.19.0-gui0.3.4
+git checkout v1.19.0-gui0.3.5
 ```
 
 Run the host SimRadio and LVGL tests:
@@ -354,7 +354,7 @@ packaging/cardputer-zero/package-release.sh \
   build-release-arm64/meshcore-native-linux-companion-real-radio \
   build-release-arm64/meshcore-linux-lvgl-app release-assets
 packaging/cardputer-zero-deb/build-full-deb.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz \
+  release-assets/meshcore-v1.19.0-gui0.3.5-full-linux-aarch64.tar.gz \
   release-assets
 ```
 
@@ -390,7 +390,7 @@ Run the disposable Full-package fresh-install and upgrade checks with:
 
 ```sh
 bash tests/test_cardputer_zero_deb_package.sh \
-  release-assets/meshcore-v1.19.0-gui0.3.4-full-linux-aarch64.tar.gz
+  release-assets/meshcore-v1.19.0-gui0.3.5-full-linux-aarch64.tar.gz
 ```
 
 The archive and Debian package are generated from the checked-out source and
@@ -402,7 +402,7 @@ The upstream Companion version, independent GUI version, and optional Debian
 package revision are tracked separately in `packaging/cardputer-zero-deb/`
 and `platform/linux/app/gui-version`. CMake and the packaging scripts derive
 the tag and package version from those inputs. About shows Companion `1.19.0`
-and GUI `0.3.4`. See [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md).
+and GUI `0.3.5`. See [`docs/GUI_VERSIONING.md`](docs/GUI_VERSIONING.md).
 
 ## Updating to a newer upstream release
 

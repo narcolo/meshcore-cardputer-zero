@@ -1,4 +1,4 @@
-# Published App Store listing reference — GUI 0.3.4
+# App Store listing reference and GUI 0.3.5 update
 
 **Title:** MeshCore Companion
 
@@ -11,6 +11,21 @@
 **Permanent share code:** `MCZP`
 
 **Source repository:** https://github.com/narcolo/meshcore-cardputer-zero
+
+## Prepared update for GUI 0.3.5
+
+**Package version:** `1.19.0.gui0.3.5`; upstream Companion `1.19.0`.
+
+### What's new in GUI 0.3.5
+
+View multiple recorded routes for one received channel message. Press V to
+compare last relays, hop counts, and receiver SNR, then open a route to inspect
+its ordered path. Outgoing channel messages show local radio transmission
+status and the number of distinct relays heard back; heard relays are not
+delivery confirmation. Outgoing direct messages show delivery state and retry
+automatically while awaiting a matching recipient acknowledgement. A late
+matching acknowledgement can still update the original message.
+
 
 **Published version:** `1.19.0.gui0.3.4`; GUI `0.3.4`; upstream Companion `1.19.0`.
 
