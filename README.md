@@ -50,6 +50,7 @@ See the [Setup screen](docs/screenshots/release/setup-320x170.png) and the
 - Outgoing direct messages show their delivery state and retry automatically
   while awaiting a matching recipient acknowledgement. A late matching
   acknowledgement can still update the original message.
+
 See the [GUI changelog](docs/CHANGELOG_GUI.md) and [detailed GUI 0.3.5 release
 notes](docs/RELEASE_NOTES_v1.19.0-gui0.3.5.md).
 

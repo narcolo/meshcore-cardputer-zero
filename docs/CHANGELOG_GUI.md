@@ -121,4 +121,5 @@ Since GUI 0.1.0 / the published `.6` release:
 - About now displays the upstream Companion version, CardputerZero release,
   and independent GUI version.
 
-This changelog describes GUI changes. The App Store package at GUI `0.3.5` pairs with Companion `1.19.0`.
+This changelog describes GUI changes. The App Store package at GUI `0.3.5`
+pairs with Companion `1.19.0`.

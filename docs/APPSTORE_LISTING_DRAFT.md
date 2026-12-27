@@ -26,7 +26,6 @@ delivery confirmation. Outgoing direct messages show delivery state and retry
 automatically while awaiting a matching recipient acknowledgement. A late
 matching acknowledgement can still update the original message.
 
-
 **Published version:** `1.19.0.gui0.3.4`; GUI `0.3.4`; upstream Companion `1.19.0`.
 
 **Publication status:** The Store registry lists this version as approved. The
