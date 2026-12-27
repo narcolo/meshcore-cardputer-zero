@@ -12,25 +12,22 @@
 
 **Source repository:** https://github.com/narcolo/meshcore-cardputer-zero
 
-## Prepared update for GUI 0.3.5
+## Published update for GUI 0.3.5
 
 **Package version:** `1.19.0.gui0.3.5`; upstream Companion `1.19.0`.
+**Package SHA-256:** `3ed67332ee7a28d44b1e5e06b54ac76e2ee098440f2fce92d68cd893d82bb857`.
 
 ### What's new in GUI 0.3.5
 
-View multiple recorded routes for one received channel message. Press V to
-compare last relays, hop counts, and receiver SNR, then open a route to inspect
-its ordered path. Outgoing channel messages show local radio transmission
-status and the number of distinct relays heard back; heard relays are not
-delivery confirmation. Outgoing direct messages show delivery state and retry
-automatically while awaiting a matching recipient acknowledgement. A late
-matching acknowledgement can still update the original message.
+View multiple recorded routes for one received channel message. Press V to compare last relays, hop counts, and receiver SNR, then open a route to inspect its ordered path. Outgoing channel messages show local radio transmission status and the number of distinct relays heard back; heard relays are not delivery confirmation. Outgoing direct messages show delivery state and retry automatically while awaiting a matching recipient acknowledgement. A late matching acknowledgement can still update the original message.
 
-**Published version:** `1.19.0.gui0.3.4`; GUI `0.3.4`; upstream Companion `1.19.0`.
+**Published version:** `1.19.0.gui0.3.5`; GUI `0.3.5`; upstream Companion `1.19.0`.
 
-**Publication status:** The Store registry lists this version as approved. The
-matching source tag and GitHub release are published at
-https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.4.
+**Publication status:** The Store registry lists `MCZP` as approved at version
+`1.19.0.gui0.3.5`. Its package SHA-256 matches the published GitHub release.
+
+- [Cardputer Zero Store listing](https://cardputer.cc/#/apps/MCZP)
+- [GitHub release v1.19.0-gui0.3.5](https://github.com/narcolo/meshcore-cardputer-zero/releases/tag/v1.19.0-gui0.3.5)
 
 ## Published full description
 
