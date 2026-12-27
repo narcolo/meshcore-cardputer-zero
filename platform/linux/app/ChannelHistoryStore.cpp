@@ -73,6 +73,35 @@ bool validRoute(const StoredMessageRoute& route) {
       (static_cast<size_t>(route.path_len >> 6) + 1);
   return expected == route.hop_hashes.size();
 }
+bool sameRoutePath(const StoredMessageRoute& left, const StoredMessageRoute& right) {
+  return left.path_len == right.path_len && left.hop_hashes == right.hop_hashes;
+}
+bool sameLastHopRelay(const StoredMessageRoute& left, const StoredMessageRoute& right) {
+  const size_t left_hops = left.path_len & 0x3f;
+  const size_t right_hops = right.path_len & 0x3f;
+  const size_t left_width = static_cast<size_t>((left.path_len >> 6) + 1);
+  const size_t right_width = static_cast<size_t>((right.path_len >> 6) + 1);
+  if (left_hops == 0 || right_hops == 0 || left_width != right_width ||
+      left_hops * left_width != left.hop_hashes.size() ||
+      right_hops * right_width != right.hop_hashes.size()) return false;
+  const auto left_last = left.hop_hashes.begin() + static_cast<std::ptrdiff_t>((left_hops - 1) * left_width);
+  const auto right_last = right.hop_hashes.begin() + static_cast<std::ptrdiff_t>((right_hops - 1) * right_width);
+  return std::equal(left_last, left.hop_hashes.end(), right_last, right.hop_hashes.end());
+}
+bool sameObservedRoute(const StoredMessageRoute& left, const StoredMessageRoute& right) {
+  if (left.dedupe_by_last_hop && right.dedupe_by_last_hop)
+    return sameLastHopRelay(left, right);
+  return sameRoutePath(left, right);
+}
+void mergeRoute(std::vector<StoredMessageRoute>& routes, const StoredMessageRoute& route) {
+  const auto found = std::find_if(routes.begin(), routes.end(),
+      [&](const StoredMessageRoute& existing) { return sameObservedRoute(existing, route); });
+  if (found == routes.end()) routes.push_back(route);
+  else if (route.last_seen_epoch_ms >= found->last_seen_epoch_ms) *found = route;
+  std::stable_sort(routes.begin(), routes.end(), [](const auto& a, const auto& b) {
+    return a.last_seen_epoch_ms > b.last_seen_epoch_ms;
+  });
+}
 void readRouteJournal(const std::string& path, size_t message_count,
                       std::map<size_t, StoredMessageRoute>& routes, uint64_t& valid_end) {
   routes.clear(); valid_end = 0;
@@ -100,6 +129,44 @@ void readRouteJournal(const std::string& path, size_t message_count,
       route.hop_hashes.assign(body.begin() + static_cast<std::ptrdiff_t>(p), body.end());
       if (!validRoute(route)) break;
       routes[static_cast<size_t>(message_index)] = std::move(route);
+      valid_end += 8 + len + 4;
+    }
+  }
+  ::close(fd);
+}
+void readRouteListJournal(const std::string& path, size_t message_count,
+                          std::map<size_t, std::vector<StoredMessageRoute>>& routes,
+                          uint64_t& valid_end) {
+  routes.clear(); valid_end = 0;
+  const int fd = ::open((path + ".route-list").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) return;
+  struct stat st{};
+  if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0) {
+    const uint64_t end = static_cast<uint64_t>(st.st_size);
+    while (end - valid_end >= 33) {
+      uint8_t prefix[8];
+      if (!readAt(fd, valid_end, prefix, sizeof(prefix))) break;
+      const uint64_t len = get64(prefix);
+      if (len < 21 || len > end - valid_end - 12) break;
+      std::vector<uint8_t> body(static_cast<size_t>(len));
+      uint8_t checksum[4];
+      if (!readAt(fd, valid_end + 8, body.data(), body.size()) ||
+          !readAt(fd, valid_end + 8 + len, checksum, sizeof(checksum)) ||
+          get32(checksum) != crc32(body.data(), body.size())) break;
+      size_t p = 0;
+      const uint64_t message_index = get64(body.data()); p += 8;
+      StoredMessageRoute route;
+      route.path_len = body[p++];
+      const uint16_t hop_len = get16(body.data() + p); p += 2;
+      const uint8_t flags = body[p++];
+      route.has_snr = (flags & 1) != 0;
+      route.dedupe_by_last_hop = (flags & 2) != 0;
+      route.snr_quarters = static_cast<int8_t>(body[p++]);
+      route.last_seen_epoch_ms = get64(body.data() + p); p += 8;
+      if (static_cast<uint64_t>(p) + hop_len != len || message_index >= message_count) break;
+      route.hop_hashes.assign(body.begin() + static_cast<std::ptrdiff_t>(p), body.end());
+      if (!validRoute(route)) break;
+      mergeRoute(routes[static_cast<size_t>(message_index)], route);
       valid_end += 8 + len + 4;
     }
   }
@@ -154,6 +221,40 @@ bool writeRouteSnapshot(const std::string& path,
   if (bytes.empty()) {
     if (::unlink(target.c_str()) != 0 && errno != ENOENT) {
       error = "cannot remove empty route journal: " + std::string(std::strerror(errno));
+      return false;
+    }
+    return true;
+  }
+  return writeSnapshot(target, bytes, error);
+}
+bool writeRouteListSnapshot(const std::string& path,
+                            const std::vector<StoredUiMessage>& messages,
+                            std::string& error) {
+  std::vector<uint8_t> bytes;
+  for (size_t i = 0; i < messages.size(); ++i) {
+    std::vector<StoredMessageRoute> routes = messages[i].routes;
+    if (routes.empty() && messages[i].has_route)
+      routes.push_back({messages[i].route_path_len, messages[i].hop_hashes});
+    for (const auto& route : routes) {
+      if (!validRoute(route)) { error = "invalid channel route metadata"; return false; }
+      std::vector<uint8_t> body;
+      put64(body, i);
+      body.push_back(route.path_len);
+      put16(body, static_cast<uint16_t>(route.hop_hashes.size()));
+      body.push_back(static_cast<uint8_t>((route.has_snr ? 1 : 0) |
+                                          (route.dedupe_by_last_hop ? 2 : 0)));
+      body.push_back(static_cast<uint8_t>(route.snr_quarters));
+      put64(body, route.last_seen_epoch_ms);
+      body.insert(body.end(), route.hop_hashes.begin(), route.hop_hashes.end());
+      put64(bytes, body.size());
+      bytes.insert(bytes.end(), body.begin(), body.end());
+      put32(bytes, crc32(body.data(), body.size()));
+    }
+  }
+  const std::string target = path + ".route-list";
+  if (bytes.empty()) {
+    if (::unlink(target.c_str()) != 0 && errno != ENOENT) {
+      error = "cannot remove empty channel route list: " + std::string(std::strerror(errno));
       return false;
     }
     return true;
@@ -218,7 +319,10 @@ bool ChannelHistoryStore::load(const std::vector<uint8_t>& key,uint8_t slot,cons
   for(const auto& item:scopes)d.messages[item.first].scope=item.second;
   std::map<size_t,StoredMessageRoute> routes;uint64_t route_end=0;
   readRouteJournal(path,d.messages.size(),routes,route_end);
-  for(const auto& item:routes){auto& m=d.messages[item.first];m.has_route=true;m.route_path_len=item.second.path_len;m.hop_hashes=item.second.hop_hashes;}
+  for(const auto& item:routes){auto& m=d.messages[item.first];m.has_route=true;m.route_path_len=item.second.path_len;m.hop_hashes=item.second.hop_hashes;m.routes={item.second};}
+  std::map<size_t,std::vector<StoredMessageRoute>> route_lists;uint64_t route_list_end=0;
+  readRouteListJournal(path,d.messages.size(),route_lists,route_list_end);
+  for(const auto& item:route_lists){auto& m=d.messages[item.first];m.routes=item.second;if(!m.routes.empty()){m.has_route=true;m.route_path_len=m.routes.front().path_len;m.hop_hashes=m.routes.front().hop_hashes;}}
   out=std::move(d);matched=true;
  }return true;
 }
@@ -244,13 +348,18 @@ bool ChannelHistoryStore::openPaged(const std::vector<uint8_t>& key,uint8_t slot
  const std::string state_path=path+".states";int sf=::open(state_path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(sf>=0){struct stat ss{};if(::fstat(sf,&ss)==0&&S_ISREG(ss.st_mode)){uint64_t at=0,end=static_cast<uint64_t>(ss.st_size);while(end-at>=45){uint8_t rec[45];if(!readAt(sf,at,rec,sizeof(rec))||get32(rec+41)!=crc32(rec,41))break;const uint64_t msg=get64(rec);const uint8_t sl=rec[8];if(sl<=32&&msg<index.record_offsets.size())index.state_overrides[static_cast<size_t>(msg)]=std::string(reinterpret_cast<char*>(rec+9),sl);at+=45;}index.state_valid_end=at;}::close(sf);}
  readScopeJournal(path,index.record_offsets.size(),index.scope_overrides,index.scope_valid_end);
  readRouteJournal(path,index.record_offsets.size(),index.route_overrides,index.route_valid_end);
+ readRouteListJournal(path,index.record_offsets.size(),index.route_list_overrides,index.route_list_valid_end);
+ for(const auto& item:index.route_overrides)
+  if(index.route_list_overrides.find(item.first)==index.route_list_overrides.end())
+   index.route_list_overrides[item.first]={item.second};
  return true;
 }
 
 bool ChannelHistoryStore::loadPage(const ChannelHistoryIndex& index,size_t begin,size_t count,std::vector<StoredUiMessage>& page,std::string& error)const{
  error.clear();page.clear();if(begin>=index.record_offsets.size()||count==0)return true;int fd=::open(index.path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0){error="cannot open history page";return false;}const size_t end=begin+std::min(count,index.record_offsets.size()-begin);
  for(size_t n=begin;n<end;++n){uint8_t h[8];const uint64_t off=index.record_offsets[n];if(!readAt(fd,off,h,8)){error="history page record is truncated";break;}const uint64_t len=get64(h);if(len>std::numeric_limits<size_t>::max()){error="history page record is too large";break;}std::vector<uint8_t> r(static_cast<size_t>(len));uint8_t sum[4];if(!readAt(fd,off+8,r.data(),r.size())||!readAt(fd,off+8+len,sum,4)||get32(sum)!=crc32(r.data(),r.size())||r.size()<(index.path_metadata?15:14)){error="history page checksum failed";break;}StoredUiMessage m;m.timestamp=get32(r.data());size_t p=4;const uint8_t dir=r[p++];if(index.path_metadata)m.path_len=r[p++];const uint8_t sl=r[p++];const uint64_t tl=get64(r.data()+p);p+=8;if(dir>1||sl>32||tl>r.size()-p||p+sl+tl!=r.size()){error="history page record lengths are invalid";break;}m.outgoing=dir;m.state.assign(reinterpret_cast<char*>(r.data()+p),sl);p+=sl;m.text.assign(reinterpret_cast<char*>(r.data()+p),static_cast<size_t>(tl));auto override=index.state_overrides.find(n);if(override!=index.state_overrides.end())m.state=override->second;auto scope=index.scope_overrides.find(n);if(scope!=index.scope_overrides.end())m.scope=scope->second;page.push_back(std::move(m));}
- for(const auto& item:index.route_overrides){if(item.first<begin||item.first>=end||item.first-begin>=page.size())continue;auto& m=page[item.first-begin];m.has_route=true;m.route_path_len=item.second.path_len;m.hop_hashes=item.second.hop_hashes;}
+ for(const auto& item:index.route_overrides){if(item.first<begin||item.first>=end||item.first-begin>=page.size())continue;auto& m=page[item.first-begin];m.has_route=true;m.route_path_len=item.second.path_len;m.hop_hashes=item.second.hop_hashes;m.routes={item.second};}
+ for(const auto& item:index.route_list_overrides){if(item.first<begin||item.first>=end||item.first-begin>=page.size())continue;auto& m=page[item.first-begin];m.routes=item.second;if(!m.routes.empty()){m.has_route=true;m.route_path_len=m.routes.front().path_len;m.hop_hashes=m.routes.front().hop_hashes;}}
  ::close(fd);return error.empty();
 }
 
@@ -276,15 +385,29 @@ bool ChannelHistoryStore::setScope(ChannelHistoryIndex& index,size_t message_ind
 
 bool ChannelHistoryStore::setRoute(ChannelHistoryIndex& index,size_t message_index,
                                    const StoredMessageRoute& route,std::string& error)const{
+ return upsertRoute(index,message_index,route,error);
+}
+
+bool ChannelHistoryStore::upsertRoute(ChannelHistoryIndex& index,size_t message_index,
+                                      const StoredMessageRoute& route,std::string& error)const{
  if(message_index>=index.record_offsets.size()||!validRoute(route)){error="invalid channel route update";return false;}
  std::vector<uint8_t> body;put64(body,message_index);body.push_back(route.path_len);
- put16(body,static_cast<uint16_t>(route.hop_hashes.size()));
+ put16(body,static_cast<uint16_t>(route.hop_hashes.size()));body.push_back(static_cast<uint8_t>((route.has_snr?1:0)|(route.dedupe_by_last_hop?2:0)));
+ body.push_back(static_cast<uint8_t>(route.snr_quarters));put64(body,route.last_seen_epoch_ms);
  body.insert(body.end(),route.hop_hashes.begin(),route.hop_hashes.end());
  std::vector<uint8_t> record;put64(record,body.size());record.insert(record.end(),body.begin(),body.end());put32(record,crc32(body.data(),body.size()));
- const std::string path=index.path+".routes";int fd=::open(path.c_str(),O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
- if(fd<0){error="cannot create channel route journal";return false;}
- if(::ftruncate(fd,static_cast<off_t>(index.route_valid_end))!=0||::lseek(fd,static_cast<off_t>(index.route_valid_end),SEEK_SET)<0||!writeAll(fd,record.data(),record.size())||::fsync(fd)!=0){int e=errno;::ftruncate(fd,static_cast<off_t>(index.route_valid_end));::close(fd);error="cannot save channel route: "+std::string(std::strerror(e));return false;}
- ::close(fd);index.route_valid_end+=record.size();index.route_overrides[message_index]=route;return true;
+ const std::string path=index.path+".route-list";int fd=::open(path.c_str(),O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
+ if(fd<0){error="cannot create channel route list";return false;}
+ if(::ftruncate(fd,static_cast<off_t>(index.route_list_valid_end))!=0||::lseek(fd,static_cast<off_t>(index.route_list_valid_end),SEEK_SET)<0||!writeAll(fd,record.data(),record.size())||::fsync(fd)!=0){int e=errno;::ftruncate(fd,static_cast<off_t>(index.route_list_valid_end));::close(fd);error="cannot save channel route list: "+std::string(std::strerror(e));return false;}
+ ::close(fd);index.route_list_valid_end+=record.size();
+ auto& routes=index.route_list_overrides[message_index];
+ if(routes.empty()){
+  const auto legacy=index.route_overrides.find(message_index);
+  if(legacy!=index.route_overrides.end())routes.push_back(legacy->second);
+ }
+ mergeRoute(routes,route);
+ index.route_overrides[message_index]=routes.front();
+ return true;
 }
 
 bool ChannelHistoryStore::setDraft(ChannelHistoryIndex& index,const std::string& draft,std::string& error)const{std::vector<uint8_t> bytes(draft.begin(),draft.end());if(!writeSnapshot(index.path+".draft",bytes,error))return false;index.draft=draft;return true;}
@@ -296,7 +419,8 @@ bool ChannelHistoryStore::save(const std::vector<uint8_t>& key,uint8_t slot,cons
  const std::string path=pathFor(key,slot,name,fp);
  if(!writeSnapshot(path,b,error))return false;
  if(!writeScopeSnapshot(path+".scopes",h.messages,error))return false;
- return writeRouteSnapshot(path,h.messages,error);
+ if(!writeRouteSnapshot(path,h.messages,error))return false;
+ return writeRouteListSnapshot(path,h.messages,error);
 }
 bool ChannelHistoryStore::mergeBackup(const std::vector<uint8_t>& key, uint8_t slot,
                                       const std::string& name, const std::vector<uint8_t>& fp,

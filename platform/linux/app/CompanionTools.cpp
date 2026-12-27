@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <poll.h>
 #include <random>
 #include <sys/socket.h>
@@ -27,6 +28,7 @@ constexpr uint8_t kCmdSendLogin = 26;
 constexpr uint8_t kCmdAppStart = 1, kCmdDeviceQuery = 22;
 constexpr uint8_t kCmdSyncNextMessage = 10, kCmdSendChannelText = 3,
                   kCmdGetChannel = 31, kCmdSetChannel = 32;
+constexpr uint8_t kCmdSendTrackedChannelText = 67;
 constexpr uint8_t kCmdSendSelfAdvert = 7;
 constexpr uint8_t kCmdSetFloodScopeKey = 54;
 constexpr uint8_t kSelfAdvertLocationExtension = 0x4c;
@@ -46,6 +48,8 @@ constexpr uint8_t kPushContactDeleted = 0x8f, kPushContactsFull = 0x90;
 constexpr uint8_t kPushLoginSuccess = 0x85, kPushLoginFail = 0x86;
 constexpr uint8_t kPushControlData = 0x8e;
 constexpr uint8_t kPushRxLogData = 0x88;
+constexpr uint8_t kPushChannelTxResult = 0x91;
+constexpr uint64_t kLateAckRetentionMs = 5 * 60 * 1000;
 
 uint32_t readU32(const uint8_t* p) {
   return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
@@ -294,6 +298,7 @@ EventType CompanionTools::eventType(uint8_t code) {
     case kPushBinaryResponse: return EventType::BinaryResponse;
     case kPushControlData: return EventType::ControlData;
     case kPushRxLogData: return EventType::RxLogData;
+    case kPushChannelTxResult: return EventType::ChannelTxResult;
     case kPushTrace: return EventType::TraceData;
     case kPushContactDeleted: return EventType::ContactDeleted;
     case kPushContactsFull: return EventType::ContactsFull;
@@ -309,7 +314,17 @@ void CompanionTools::observe(const std::vector<uint8_t>& frame) {
       if (rx_log_frames_.size() == 256) {
         rx_log_frames_.pop_front();
       }
-      rx_log_frames_.push_back({frame, std::chrono::steady_clock::now()});
+      const auto now = std::chrono::steady_clock::now();
+      const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      uint64_t received_epoch_ms = static_cast<uint64_t>(std::max<int64_t>(0, epoch));
+      // Multiple copies can arrive within the same wall-clock millisecond.
+      // Keep arrival order stable for newest-first route sorting and persisted
+      // route updates, without changing the Companion frame or SNR value.
+      if (received_epoch_ms <= last_rx_log_epoch_ms_)
+        received_epoch_ms = last_rx_log_epoch_ms_ + 1;
+      last_rx_log_epoch_ms_ = received_epoch_ms;
+      rx_log_frames_.push_back({frame, now, received_epoch_ms});
     }
     return;
   }
@@ -317,6 +332,7 @@ void CompanionTools::observe(const std::vector<uint8_t>& frame) {
     Contact contact;
     if (decodeContact(frame, contact)) discovered_contacts_[contact.public_key] = frame;
   } else if (frame[0] == kPushAck && frame.size() >= 9) {
+    expireMessages(monotonicMillis());
     uint32_t ack = readU32(&frame[1]);
     uint32_t rtt = readU32(&frame[5]);
     auto found = ack_to_message_.find(ack);
@@ -327,8 +343,25 @@ void CompanionTools::observe(const std::vector<uint8_t>& frame) {
       }
     } else {
       auto message = messages_.find(found->second);
-      if (message != messages_.end()) { message->second.state = DeliveryState::Delivered; message->second.rtt_ms = rtt; }
-      ack_to_message_.erase(found);
+      if (message != messages_.end() &&
+          (message->second.state == DeliveryState::AwaitingAck ||
+           (message->second.state == DeliveryState::Unconfirmed &&
+            message->second.ack_correlation_deadline_ms != 0 &&
+            monotonicMillis() <= message->second.ack_correlation_deadline_ms))) {
+        message->second.state = DeliveryState::Delivered;
+        message->second.rtt_ms = rtt;
+        for (auto& attempt : messages_) {
+          if (attempt.second.logical_id == found->second &&
+              attempt.second.ack_code == ack) {
+            attempt.second.state = DeliveryState::Delivered;
+            attempt.second.rtt_ms = rtt;
+          }
+        }
+      }
+      // Zero is a tombstone for an ACK code shared by multiple outstanding
+      // sends. The wire ACK has no additional identifier, so assigning it to
+      // either history row would be guesswork.
+      if (found->second != 0) ack_to_message_.erase(found);
     }
   }
   // Companion command responses are consumed by their request handler, not
@@ -621,6 +654,22 @@ bool CompanionTools::sendChannelMessage(uint8_t channel_index, const std::string
   }
   std::vector<uint8_t> command{kCmdSendChannelText, 0, channel_index};
   appendU32(command, timestamp);
+  command.insert(command.end(), text.begin(), text.end());
+  if (!sendCommand(command, error)) return false;
+  std::vector<uint8_t> response;
+  return waitResponse(0, response, timeout_ms, error);
+}
+
+bool CompanionTools::sendTrackedChannelMessage(uint8_t channel_index, const std::string& text,
+                                               uint32_t timestamp, uint32_t tx_id,
+                                               std::string& error, int timeout_ms) {
+  if (text.empty() || text.size() > kMaxFrame - 11) {
+    error = "channel message must contain 1..501 bytes";
+    return false;
+  }
+  std::vector<uint8_t> command{kCmdSendTrackedChannelText, 0, channel_index};
+  appendU32(command, timestamp);
+  appendU32(command, tx_id);
   command.insert(command.end(), text.begin(), text.end());
   if (!sendCommand(command, error)) return false;
   std::vector<uint8_t> response;
@@ -1150,11 +1199,16 @@ bool CompanionTools::tracePath(const Contact& contact, std::vector<uint8_t>& res
 
 bool CompanionTools::submitDirectMessage(const std::vector<uint8_t>& key, const std::string& text,
                                          uint32_t timestamp, MessageDiagnostic& diagnostic,
-                                         std::string& error, int timeout_ms) {
+                                         std::string& error, int timeout_ms, uint8_t attempt,
+                                         uint64_t retry_group_id) {
+  if (attempt >= 8) {
+    error = "direct-message attempt must be between 0 and 7";
+    return false;
+  }
   if (key.size() != 32 || text.empty() || text.size() > kMaxFrame - 14) {
     error = "message requires a 32-byte public key and 1..498 bytes of text"; return false;
   }
-  std::vector<uint8_t> command{kCmdSendText, 0, 0}; appendU32(command, timestamp);
+  std::vector<uint8_t> command{kCmdSendText, 0, attempt}; appendU32(command, timestamp);
   command.insert(command.end(), key.begin(), key.begin() + 6);
   command.insert(command.end(), text.begin(), text.end());
   if (!sendCommand(command, error)) return false;
@@ -1168,27 +1222,62 @@ bool CompanionTools::submitDirectMessage(const std::vector<uint8_t>& key, const 
   }
   diagnostic = {};
   diagnostic.id = next_message_id_++;
+  diagnostic.logical_id = retry_group_id != 0 ? retry_group_id : diagnostic.id;
   diagnostic.ack_code = readU32(&sent[2]);
   diagnostic.timeout_ms = readU32(&sent[6]);
+  diagnostic.attempt = attempt;
   diagnostic.deadline_ms = monotonicMillis() + diagnostic.timeout_ms;
   diagnostic.state = diagnostic.ack_code ? DeliveryState::AwaitingAck : DeliveryState::Unconfirmed;
   messages_[diagnostic.id] = diagnostic;
   while (messages_.size() > 128) {
     auto oldest = messages_.begin();
-    if (oldest->second.ack_code) ack_to_message_.erase(oldest->second.ack_code);
+    if (oldest->second.ack_code) {
+      const uint32_t code = oldest->second.ack_code;
+      auto ack = ack_to_message_.find(code);
+      if (ack != ack_to_message_.end() && ack->second == oldest->first) {
+        ack_to_message_.erase(ack);
+      } else if (ack != ack_to_message_.end() && ack->second == 0) {
+        const bool another = std::any_of(std::next(oldest), messages_.end(),
+            [code](const auto& entry) { return entry.second.ack_code == code; });
+        if (!another) ack_to_message_.erase(ack);
+      }
+    }
     messages_.erase(oldest);
   }
   if (diagnostic.ack_code) {
-    ack_to_message_[diagnostic.ack_code] = diagnostic.id;
-    auto early = std::find(early_acks_.begin(), early_acks_.end(), diagnostic.ack_code);
-    if (early != early_acks_.end()) {
-      messages_[diagnostic.id].state = DeliveryState::Delivered;
-      early_acks_.erase(early);
-      ack_to_message_.erase(diagnostic.ack_code);
+    auto [ack, inserted] = ack_to_message_.emplace(diagnostic.ack_code, diagnostic.logical_id);
+    if (!inserted && ack->second != diagnostic.logical_id) {
+      ack->second = 0;
+    } else if (inserted) {
+      const size_t early_count = static_cast<size_t>(std::count(
+          early_acks_.begin(), early_acks_.end(), diagnostic.ack_code));
+      if (early_count == 1) {
+        for (auto& attempt_message : messages_) {
+          if (attempt_message.second.logical_id == diagnostic.logical_id) {
+            attempt_message.second.state = DeliveryState::Delivered;
+          }
+        }
+        ack_to_message_.erase(ack);
+      } else if (early_count > 1) {
+        // Multiple same-code ACKs arrived before RESP_SENT. They may be a
+        // duplicate or colliding sends; do not confirm a row speculatively.
+        ack->second = 0;
+      }
+      if (early_count != 0) {
+        early_acks_.erase(std::remove(early_acks_.begin(), early_acks_.end(),
+            diagnostic.ack_code), early_acks_.end());
+      }
     }
   }
   diagnostic = messages_[diagnostic.id];
   return true; // command was accepted; waitForMessage resolves delivery confirmation
+}
+
+void CompanionTools::retainAckCorrelation(uint64_t message_id, uint64_t deadline_ms) {
+  const auto found = messages_.find(message_id);
+  if (found == messages_.end() || found->second.ack_code == 0) return;
+  found->second.ack_correlation_deadline_ms =
+      std::max(found->second.ack_correlation_deadline_ms, deadline_ms);
 }
 
 bool CompanionTools::waitForMessage(uint64_t message_id, MessageDiagnostic& diagnostic, std::string& error) {
@@ -1200,7 +1289,7 @@ bool CompanionTools::waitForMessage(uint64_t message_id, MessageDiagnostic& diag
     int left = static_cast<int>(deadline - monotonicMillis());
     if (!waitFrame(frame, left, error)) {
       found->second.state = DeliveryState::Unconfirmed;
-      ack_to_message_.erase(found->second.ack_code);
+      found->second.ack_correlation_deadline_ms = monotonicMillis() + kLateAckRetentionMs;
       error = "ACK timeout; delivery remains unconfirmed";
       break;
     }
@@ -1266,8 +1355,53 @@ void CompanionTools::expireMessages(uint64_t now_ms) {
     auto& message = entry.second;
     if (message.state == DeliveryState::AwaitingAck && now_ms >= message.deadline_ms) {
       message.state = DeliveryState::Unconfirmed;
-      // Retain the correlation briefly: a late but valid ACK must still
-      // upgrade this message from unconfirmed to delivered when observed.
+      if (message.ack_code) message.ack_correlation_deadline_ms = now_ms + kLateAckRetentionMs;
+    } else if (message.state == DeliveryState::Unconfirmed && message.ack_code &&
+               message.ack_correlation_deadline_ms != 0 &&
+               now_ms >= message.ack_correlation_deadline_ms) {
+      const uint32_t code = message.ack_code;
+      auto ack = ack_to_message_.find(code);
+      const uint64_t logical_id = message.logical_id != 0 ? message.logical_id : entry.first;
+      if (entry.first == logical_id) {
+        // The logical attempt record owns all codes used by its retries.
+        // Release every code at the final bounded retention deadline.
+        for (auto code_it = ack_to_message_.begin(); code_it != ack_to_message_.end();) {
+          if (code_it->second == logical_id) code_it = ack_to_message_.erase(code_it);
+          else ++code_it;
+        }
+        const auto remaining_ack = ack_to_message_.find(code);
+        if (remaining_ack != ack_to_message_.end() && remaining_ack->second == 0) {
+          bool another_live = false;
+          for (const auto& other : messages_) {
+            if (other.second.logical_id == logical_id || other.second.ack_code != code) continue;
+            if (other.second.state == DeliveryState::AwaitingAck ||
+                (other.second.state == DeliveryState::Unconfirmed &&
+                 other.second.ack_correlation_deadline_ms != 0 &&
+                 now_ms < other.second.ack_correlation_deadline_ms)) {
+              another_live = true;
+              break;
+            }
+          }
+          if (!another_live) ack_to_message_.erase(code);
+        }
+      } else if (ack != ack_to_message_.end() && ack->second == entry.first) {
+        ack_to_message_.erase(ack);
+      } else if (ack != ack_to_message_.end() && ack->second == 0) {
+        bool another_live = false;
+        for (const auto& other : messages_) {
+          if (other.first == entry.first || other.second.ack_code != code) continue;
+          if (other.second.state == DeliveryState::AwaitingAck ||
+              (other.second.state == DeliveryState::Unconfirmed &&
+               other.second.ack_correlation_deadline_ms != 0 &&
+               now_ms < other.second.ack_correlation_deadline_ms)) {
+            another_live = true;
+            break;
+          }
+        }
+        if (!another_live) ack_to_message_.erase(ack);
+      }
+      message.ack_code = 0;
+      message.ack_correlation_deadline_ms = 0;
     }
   }
 }

@@ -29,6 +29,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -81,6 +82,18 @@ static bool lvTreeHasLabelText(lv_obj_t* object, const std::string& expected) {
   }
   return false;
 }
+
+static bool lvTreeHasLabelSubstring(lv_obj_t* object, const std::string& expected) {
+  if (!object) return false;
+  if (lv_obj_check_type(object, &lv_label_class) &&
+      std::string(lv_label_get_text(object)).find(expected) != std::string::npos) return true;
+  const uint32_t child_count = lv_obj_get_child_count(object);
+  for (uint32_t i = 0; i < child_count; ++i) {
+    if (lvTreeHasLabelSubstring(lv_obj_get_child(object, i), expected)) return true;
+  }
+  return false;
+}
+
 
 static std::vector<uint8_t> err(uint8_t code) { return {1, code}; }
 static std::vector<uint8_t> channelInfo(uint8_t index, const char* name) {
@@ -242,7 +255,7 @@ static void testChannelMessageScopeResolution() {
   // through multiple scoped routes.
   assert(result.state == ChannelScopeState::Confirmed &&
          result.scope == "current-default" && result.matching_rx_frames.size() == 2 &&
-         !result.has_route);
+         !result.has_route && result.routes.size() == 1);
   result = resolveIncomingChannelScope(channels, {other_scope, scoped}, 4, timestamp, text, known);
   assert(result.state == ChannelScopeState::Confirmed &&
          result.scope == "received-scope" && result.matching_rx_frames.size() == 2);
@@ -468,14 +481,26 @@ static void testChannelRegionSettings(const std::string& out) {
   assert(ui.draftForTest() == "s");
   io.outgoing.clear();
   io.on_send = [&](const std::vector<uint8_t>& command) {
-    if (!command.empty() && (command[0] == 54 || command[0] == 3))
+    if (!command.empty() && (command[0] == 54 || command[0] == 67))
       io.incoming.push_back({0});
   };
   ui.key(UiKey::Send);
   assert(io.outgoing.size() == 2 && io.outgoing[0][0] == 54 &&
          io.outgoing[0][1] == 0 && io.outgoing[0].size() == 18 &&
-         io.outgoing[0][2] == second_scope_key[0] && io.outgoing[1][0] == 3);
+         io.outgoing[0][2] == second_scope_key[0] && io.outgoing[1][0] == 67);
   assert(!ui.composerFocusedForTest() && ui.draftForTest().empty());
+  assert(ui.messages().back().state == "Queued" &&
+         ui.outgoingMessageStatusForTest(ui.messages().size() - 1) == "Queued");
+  uint32_t tx_id = 0;
+  for (int i = 0; i < 4; ++i)
+    tx_id |= static_cast<uint32_t>(io.outgoing[1][7 + i]) << (i * 8);
+  std::vector<uint8_t> tx_result{0x91};
+  for (int i = 0; i < 4; ++i) tx_result.push_back(static_cast<uint8_t>(tx_id >> (i * 8)));
+  tx_result.push_back(1);
+  io.incoming.push_back(std::move(tx_result));
+  ui.pollCompanion(0);
+  assert(ui.messages().back().state == "Sent" &&
+         ui.outgoingMessageStatusForTest(ui.messages().size() - 1) == "Sent");
 
   // If scope setup is rejected, the send command is never issued and the
   // editable draft remains intact.
@@ -509,12 +534,12 @@ static void testChannelRegionSettings(const std::string& out) {
   for (char c : std::string("inherit")) ui.text(static_cast<uint32_t>(c));
   io.outgoing.clear();
   io.on_send = [&](const std::vector<uint8_t>& command) {
-    if (!command.empty() && (command[0] == 54 || command[0] == 3))
+    if (!command.empty() && (command[0] == 54 || command[0] == 67))
       io.incoming.push_back({0});
   };
   ui.key(UiKey::Send);
   assert(io.outgoing.size() == 2 && io.outgoing[0] == std::vector<uint8_t>({54, 0}) &&
-         io.outgoing[1][0] == 3);
+         io.outgoing[1][0] == 67);
   io.on_send = {};
 
   // Inheriting channels follow the current global value and clear their
@@ -541,12 +566,12 @@ static void testChannelRegionSettings(const std::string& out) {
   ui.key(UiKey::Tab); ui.text('d');
   io.on_send = [&io](const std::vector<uint8_t>& command) {
     if (!command.empty() && command[0] == 54) io.incoming.push_back({0});
-    else if (!command.empty() && command[0] == 3) io.incoming.push_back({6});
+    else if (!command.empty() && command[0] == 67) io.incoming.push_back({6});
   };
   io.outgoing.clear();
   ui.key(UiKey::Send);
   assert(io.outgoing.size() == 2 && io.outgoing[0] == std::vector<uint8_t>({54, 0}) &&
-         io.outgoing[1][0] == 3);
+         io.outgoing[1][0] == 67);
 
   // Remove that region through the real global manager. The stale channel
   // preference remains visible and sends fail closed.
@@ -844,14 +869,550 @@ static std::vector<uint8_t> anonymousRegionsFrame(uint32_t tag, uint32_t respond
   return frame;
 }
 
+static lv_obj_t* findLabelText(lv_obj_t* object, const std::string& text) {
+  if (!object) return nullptr;
+  if (lv_obj_check_type(object, &lv_label_class) && text == lv_label_get_text(object)) return object;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(object); ++i)
+    if (auto* found = findLabelText(lv_obj_get_child(object, i), text)) return found;
+  return nullptr;
+}
+
+// The status must be one untruncated line, inside its row and the 320x170 screen.
+static void assertStatusLineFits(CompanionUi& ui, const std::string& text, const char* icon) {
+  lv_obj_update_layout(ui.rootForTest());
+  lv_obj_t* status = findLabelText(ui.rootForTest(), text);
+  assert(status);
+  const lv_font_t* font = lv_obj_get_style_text_font(status, LV_PART_MAIN);
+  assert(lv_text_get_width(text.c_str(), text.size(), font, 0) <= lv_obj_get_width(status));
+  assert(lv_font_get_line_height(font) <= lv_obj_get_height(status));
+  lv_obj_t* icon_label = findLabelText(lv_obj_get_parent(status), icon);
+  assert(icon_label);
+  lv_font_glyph_dsc_t glyph{};
+  const uint32_t symbol = (static_cast<uint32_t>(icon[0] & 0x0f) << 12) |
+      (static_cast<uint32_t>(icon[1] & 0x3f) << 6) | static_cast<uint32_t>(icon[2] & 0x3f);
+  assert(lv_font_get_glyph_dsc(font, &glyph, symbol, 0) && !glyph.is_placeholder);
+  lv_area_t line, row, content;
+  lv_obj_get_coords(status, &line);
+  lv_obj_get_coords(lv_obj_get_parent(status), &row);
+  lv_obj_get_coords(lv_obj_get_parent(lv_obj_get_parent(status)), &content);
+  assert(line.x1 >= row.x1 && line.x2 <= row.x2 && line.y1 >= row.y1 && line.y2 <= row.y2);
+  assert(row.y1 >= content.y1 && row.y2 <= content.y2 && row.x2 < 320 && row.y2 < 170);
+}
+
+static void testDirectStatusLine(const std::string& out) {
+  struct Labels { UiLanguage language; const char* sending; const char* attempt;
+                  const char* delivered; const char* failed; };
+  const Labels cases[] = {
+      {kPolishLanguage, "Wysyłanie", "Wysyłanie (próba ", "Dostarczono", "Nieudane"},
+      {kEnglishLanguage, "Sending", "Sending (attempt ", "Delivered", "Failed"}};
+  const std::vector<uint8_t> identity(32, 0x62), remote(32, 0x71);
+  Contact chat; chat.name = "Wąska 🚶"; chat.type = 1;
+  chat.public_key = hex(remote.data(), remote.size());
+  const std::vector<Channel> channels{{0, "Public", std::vector<uint8_t>(16, 0x29)}};
+  for (const auto& labels : cases) {
+    const std::string suffix = std::string(labels.language) + "-320x170.ppm";
+    const std::string dir = out + "/dm-status-line-" + std::string(labels.language);
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::string error;
+    assert(LanguageStore(dir + "/language").save(labels.language, error));
+    FakeTransport io;
+    uint32_t next_ack = 0x51000000;
+    io.on_send = [&](const std::vector<uint8_t>& command) {
+      if (command.size() < 3 || command[0] != 2) return;
+      std::vector<uint8_t> response{6, 0};
+      const uint32_t code = next_ack++, timeout = 20;
+      for (int i = 0; i < 4; ++i) response.push_back(static_cast<uint8_t>(code >> (i * 8)));
+      for (int i = 0; i < 4; ++i) response.push_back(static_cast<uint8_t>(timeout >> (i * 8)));
+      io.incoming.push_back(std::move(response));
+    };
+    CompanionTools client(io);
+    CompanionUi ui(client, channels, dir, identity);
+    ui.setContacts({chat});
+    ui.key(UiKey::Right);
+    ui.key(UiKey::Enter);
+    auto send = [&](const std::string& text) {
+      ui.key(UiKey::Tab);
+      for (char c : text) ui.text(static_cast<uint32_t>(c));
+      ui.key(UiKey::Send);
+    };
+    auto expire = [&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+      ui.pollCompanion(0);
+    };
+    auto ack = [&](uint32_t code) {
+      std::vector<uint8_t> frame{0x82};
+      for (int i = 0; i < 4; ++i) frame.push_back(static_cast<uint8_t>(code >> (i * 8)));
+      frame.insert(frame.end(), {35, 0, 0, 0});
+      io.incoming.push_back(std::move(frame));
+      ui.pollCompanion(1);
+    };
+    auto shot = [&](const std::string& name) {
+      assert(saveSimulatorScreenshot(out + "/dm-status-" + name + "-" + suffix));
+    };
+
+    // An incoming DM never gets a status line.
+    io.incoming = {{0x83}, directQueueFrame(remote, 1700000000, "Hej! O ktorej?"), {10}};
+    ui.pollCompanion(1);
+    assert(ui.messages().size() == 1 && !ui.messages()[0].outgoing);
+    lv_obj_update_layout(ui.rootForTest());
+    for (const char* text : {labels.sending, labels.attempt, labels.delivered, labels.failed})
+      assert(!lvTreeHasLabelSubstring(ui.rootForTest(), text));
+
+    const uint32_t first_ack = next_ack;
+    send("Bede o 18:30");
+    assertStatusLineFits(ui, labels.sending, LV_SYMBOL_REFRESH);
+    shot("sending");
+    for (int attempt = 2; attempt <= 8; ++attempt) {
+      expire();
+      assertStatusLineFits(ui, labels.attempt + std::to_string(attempt) + "/8)",
+                           LV_SYMBOL_REFRESH);
+      assert(!findLabelText(ui.rootForTest(), labels.failed));
+      if (attempt == 3) {
+        shot("retrying");
+        // A copy opened after a crash owns no send, so it must not claim one.
+        const std::string restart_dir = dir + "-restarted";
+        std::filesystem::remove_all(restart_dir);
+        std::filesystem::copy(dir, restart_dir, std::filesystem::copy_options::recursive);
+        FakeTransport restart_io;
+        CompanionTools restart_client(restart_io);
+        CompanionUi restarted(restart_client, channels, restart_dir, identity);
+        restarted.setContacts({chat});
+        restarted.key(UiKey::Right);
+        restarted.key(UiKey::Enter);
+        assert(restarted.messages().size() == 2 && restarted.messages()[1].state == "Retrying 3/8");
+        assertStatusLineFits(restarted, labels.failed, LV_SYMBOL_CLOSE);
+      }
+    }
+    expire();
+    assertStatusLineFits(ui, labels.failed, LV_SYMBOL_CLOSE);
+    shot("failed");
+    const size_t sends = io.outgoing.size();
+    ack(first_ack + 99); // Unrelated ACK.
+    assertStatusLineFits(ui, labels.failed, LV_SYMBOL_CLOSE);
+    ack(first_ack + 2); // Late ACK for attempt 3.
+    assertStatusLineFits(ui, labels.delivered, LV_SYMBOL_OK);
+    assert(!findLabelText(ui.rootForTest(), labels.failed));
+    shot("delivered");
+    expire();
+    assert(ui.messages().size() == 2 && io.outgoing.size() == sends);
+
+    // Long messages allow four attempts, and the opened message shows the same line.
+    send(std::string(159, 'w'));
+    expire();
+    expire();
+    const std::string third_of_four = std::string(labels.attempt) + "3/4)";
+    assertStatusLineFits(ui, third_of_four, LV_SYMBOL_REFRESH);
+    ui.key(UiKey::Enter);
+    assert(ui.messageDetailOpen());
+    lv_obj_update_layout(ui.rootForTest());
+    assert(findLabelText(ui.rootForTest(), third_of_four));
+    ui.key(UiKey::Back);
+
+    // With several tall rows, the selected newest DM stays completely visible.
+    for (int i = 0; i < 4; ++i) {
+      const uint32_t code = next_ack;
+      send("wiadomosc " + std::to_string(i));
+      ack(code);
+    }
+    assert(ui.messages().size() == 7 && ui.selectedMessage() == 6);
+    auto assert_selected_visible = [&] {
+      lv_obj_update_layout(ui.rootForTest());
+      lv_obj_t* text = findLabelText(ui.rootForTest(), ui.messages()[ui.selectedMessage()].text);
+      assert(text);
+      lv_area_t row, content;
+      lv_obj_get_coords(lv_obj_get_parent(text), &row);
+      lv_obj_get_coords(lv_obj_get_parent(lv_obj_get_parent(text)), &content);
+      assert(row.y1 >= content.y1 && row.y2 <= content.y2);
+    };
+    assert_selected_visible();
+    shot("scrolled");
+    for (int i = 0; i < 6; ++i) {
+      ui.key(UiKey::Up);
+      if (ui.selectedMessage() != 2) assert_selected_visible(); // Row 2 is shortened.
+    }
+    for (int i = 0; i < 6; ++i) {
+      ui.key(UiKey::Down);
+      if (ui.selectedMessage() != 2) assert_selected_visible();
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   testChannelMessageScopeResolution();
   const std::string out = argc > 1 ? argv[1] : "/tmp/meshcore-lvgl-screenshots";
   std::filesystem::create_directories(out);
   testKnownFloodScopeStore(out);
   assert(createSimulatorDisplay());
+
+  // Received route list: route RX events enter through CompanionTools, the
+  // accepted channel message is queued once, and late duplicate copies update
+  // its route journal without creating another history entry.
+  {
+    const std::string state = out + "/message-route-list-native-path";
+    std::filesystem::remove_all(state);
+    std::filesystem::create_directories(state);
+    const std::vector<uint8_t> secret(16, 0x31);
+    const std::vector<uint8_t> scope_key(16, 0x73);
+    constexpr uint32_t timestamp = 1800000111;
+    const std::string text = "Route list sample";
+    const auto path_a = makeRxChannelPacket(secret, timestamp, text, 0, scope_key,
+                                              0, 1, {0x22});
+    const auto path_b = makeRxChannelPacket(secret, timestamp, text, 0, scope_key,
+                                              0, 2, {0x11, 0x22});
+    const auto path_a_again = makeRxChannelPacket(secret, timestamp, text, 0, scope_key,
+                                                    0, 1, {0x22});
+    auto rx_frame = [](std::vector<uint8_t> packet, int8_t snr_quarters) {
+      assert(packet.size() >= 3 && packet[0] == 0x88);
+      packet[1] = static_cast<uint8_t>(snr_quarters);
+      return packet;
+    };
+    auto queued = [](uint32_t when, const std::string& body) {
+      std::vector<uint8_t> frame{17, 0, 0, 0, 0, 0xff, 0};
+      for (int i = 0; i < 4; ++i) frame.push_back(static_cast<uint8_t>(when >> (8 * i)));
+      frame.insert(frame.end(), body.begin(), body.end());
+      return frame;
+    };
+    FakeTransport transport;
+    CompanionTools client(transport);
+    CompanionUi ui(client, {{0, "Public", secret}}, state, std::vector<uint8_t>(32, 0x78));
+    ui.setKnownFloodScope("pl-podlasie", scope_key);
+    std::vector<uint8_t> relay_key(32, 0x22);
+    Contact relay;
+    relay.name = "BIA Waska";
+    relay.public_key = hex(relay_key.data(), relay_key.size());
+    relay.type = 2;
+    ui.setContacts({relay});
+    ui.key(UiKey::Enter);
+
+    // A/A/B before the queue append. Each RX is an actual 0x88 event frame
+    // consumed by CompanionTools; no event is injected directly into the UI.
+    transport.incoming = {rx_frame(path_a, 32), rx_frame(path_a_again, 50),
+        rx_frame(path_b, 30), {0x83}, queued(timestamp, text), {10}};
+    for (int i = 0; i < 4; ++i) ui.pollCompanion(0);
+    assert(ui.channelHistoryMessageCountForTest() == 1);
+    assert(ui.messages().size() == 1 && ui.messages()[0].routes.size() == 2);
+    assert(ui.messages()[0].routes[0].path_len == 2 &&
+           ui.messages()[0].routes[0].snr_quarters == 30);
+    assert(ui.messages()[0].routes[1].path_len == 1 &&
+           ui.messages()[0].routes[1].snr_quarters == 50);
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList && ui.selectedMessageRouteCountForTest() == 2);
+    assert(saveSimulatorScreenshot(out + "/message-route-list-320x170.ppm"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "7.5 dB"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "2 hops · 1 known relay"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "1 hop · 1 known relay"));
+    ui.key(UiKey::Down); // Select the older one-hop A path.
+    assert(ui.selectedMessageRouteForTest() == 1);
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::MessageRoute);
+    assert(lvTreeHasLabelText(lv_screen_active(), "Hop 1: BIA Waska"));
+    assert(saveSimulatorScreenshot(out + "/message-route-detail-320x170.ppm"));
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::MessageRouteList && ui.selectedMessageRouteForTest() == 1);
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::Conversation && ui.channelHistoryMessageCountForTest() == 1);
+
+    // B arriving after the message is stored is correlated to the existing
+    // payload identity and adds one route, not a second message/unread entry.
+    const uint64_t unread_before = ui.unreadCount(0);
+    transport.incoming = {rx_frame(path_b, 40)};
+    ui.pollCompanion(0); // receives the pushed event
+    ui.pollCompanion(0); // ingests its RX metadata
+    assert(ui.channelHistoryMessageCountForTest() == 1 && ui.unreadCount(0) == unread_before);
+    assert(ui.messages().size() == 1 && ui.messages()[0].routes.size() == 2);
+    assert(ui.messages()[0].routes[0].path_len == 2 &&
+           ui.messages()[0].routes[0].snr_quarters == 40);
+    ui.key(UiKey::ViewRoute);
+    assert(ui.selectedMessageRouteCountForTest() == 2);
+    ui.key(UiKey::Down); // Select the older route, then receive a repeat of it.
+    transport.incoming = {rx_frame(path_a, 64)};
+    ui.pollCompanion(0); ui.pollCompanion(0);
+    assert(ui.selectedMessageRouteForTest() == 0); // Same path remains selected after moving to top.
+    assert(ui.messages()[0].routes[0].snr_quarters == 64);
+    ui.key(UiKey::Enter);
+    assert(lvTreeHasLabelText(lv_screen_active(), "Hop 1: BIA Waska"));
+    ui.key(UiKey::Back);
+    ui.key(UiKey::Back);
+
+    // A repeat of a known path replaces its SNR/last-seen data in place.
+    transport.incoming = {rx_frame(path_a, 64)};
+    ui.pollCompanion(0); ui.pollCompanion(0);
+    assert(ui.messages().size() == 1 && ui.messages()[0].routes.size() == 2);
+    assert(ui.messages()[0].routes[0].path_len == 1 &&
+           ui.messages()[0].routes[0].snr_quarters == 64);
+
+    // Both routes end at the same known relay but remain distinct because the
+    // preceding ordered hop is different. Reopening reloads both from disk.
+    ui.key(UiKey::ViewRoute);
+    assert(ui.selectedMessageRouteCountForTest() == 2);
+    assert(lvTreeHasLabelText(lv_screen_active(), "BIA Waska"));
+    ui.key(UiKey::Back);
+    ui.key(UiKey::Back);
+    FakeTransport reopened_transport;
+    CompanionTools reopened_client(reopened_transport);
+    CompanionUi reopened(reopened_client, {{0, "Public", secret}}, state,
+                         std::vector<uint8_t>(32, 0x78));
+    reopened.key(UiKey::Enter);
+    assert(reopened.channelHistoryMessageCountForTest() == 1);
+    assert(reopened.messages().size() == 1 && reopened.messages()[0].routes.size() == 2);
+    reopened.key(UiKey::ViewRoute);
+    assert(reopened.screen() == UiScreen::MessageRouteList &&
+           reopened.selectedMessageRouteCountForTest() == 2);
+  }
+
+  // Direct, unknown relay, and missing-SNR routes stay readable. The legacy
+  // single-route sidecar is also accepted when the new route-list sidecar is
+  // absent, as it was for older GUI history.
+  {
+    const std::string state = out + "/message-route-list-edge-cases";
+    std::filesystem::remove_all(state);
+    const std::vector<uint8_t> secret(16, 0x31);
+    const std::vector<uint8_t> identity(32, 0x78);
+    ChannelHistoryStore store(state);
+    ChannelHistory history;
+    StoredUiMessage direct{1800000120, false, "", "Direct sample", 0xff};
+    direct.has_route = true;
+    direct.route_path_len = 0;
+    direct.routes.push_back({0, {}, false, 0, 1800000120});
+    StoredUiMessage unknown{1800000121, false, "", "Unknown relay sample", 0xff};
+    unknown.has_route = true;
+    unknown.route_path_len = 0x41; // One 2-byte hop.
+    unknown.hop_hashes = {0x9a, 0xbc};
+    unknown.routes.push_back({0x41, {0x9a, 0xbc}, false, 0, 1800000121});
+    StoredUiMessage long_named{1800000122, false, "", "Long relay name sample", 0xff};
+    long_named.has_route = true;
+    long_named.route_path_len = 1;
+    long_named.hop_hashes = {0x55};
+    long_named.routes.push_back({1, {0x55}, true, 50, 1800000122});
+    history.messages = {direct, unknown, long_named};
+    std::string error;
+    assert(store.save(identity, 0, "Public",
+        channelSecretFingerprint(secret.data(), secret.size()), history, error));
+    FakeTransport transport;
+    CompanionTools client(transport);
+    CompanionUi ui(client, {{0, "Public", secret}}, state, identity);
+    std::vector<uint8_t> long_relay_key(32, 0x55);
+    Contact long_relay;
+    long_relay.name = "North Harbor Repeater Name";
+    long_relay.public_key = hex(long_relay_key.data(), long_relay_key.size());
+    long_relay.type = 2;
+    ui.setContacts({long_relay});
+    ui.key(UiKey::Enter);
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList &&
+           ui.selectedMessageRouteCountForTest() == 1);
+    assert(lvTreeHasLabelText(lv_screen_active(), "North Harbor Repeater Name"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "12.5 dB"));
+    assert(saveSimulatorScreenshot(out + "/message-route-list-long-name-320x170.ppm"));
+    ui.key(UiKey::Back);
+    ui.key(UiKey::Up); // Select the unknown relay path.
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList &&
+           ui.selectedMessageRouteCountForTest() == 1);
+    assert(lvTreeHasLabelText(lv_screen_active(), "9A BC"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "-"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "1 hop · 0 known relays"));
+    assert(saveSimulatorScreenshot(out + "/message-route-list-edge-unknown-320x170.ppm"));
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::MessageRoute && lvTreeHasLabelText(lv_screen_active(), "Hop 1: 9A BC"));
+    ui.key(UiKey::Back); ui.key(UiKey::Back);
+    ui.key(UiKey::Home); // Select the older zero-hop message.
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList &&
+           ui.selectedMessageRouteCountForTest() == 1);
+    assert(lvTreeHasLabelText(lv_screen_active(), "Direct"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "-"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "0 hops · 0 known relays"));
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::MessageRoute &&
+           lvTreeHasLabelText(lv_screen_active(), "No hops recorded"));
+
+    // A previous GUI wrote one route only to the .routes sidecar. With the
+    // newer sidecar absent, loading still adapts that entry into one list row.
+    const std::string legacy_state = state + "/legacy";
+    ChannelHistoryStore legacy_store(legacy_state);
+    ChannelHistory legacy_history;
+    StoredUiMessage legacy{1800000130, false, "", "Old single route", 0xff};
+    legacy.has_route = true;
+    legacy.route_path_len = 1;
+    legacy.hop_hashes = {0x66};
+    legacy_history.messages.push_back(legacy);
+    assert(legacy_store.save(identity, 0, "Public",
+        channelSecretFingerprint(secret.data(), secret.size()), legacy_history, error));
+    ChannelHistoryIndex legacy_index;
+    bool legacy_matched = false;
+    assert(legacy_store.openPaged(identity, 0, "Public",
+        channelSecretFingerprint(secret.data(), secret.size()), legacy_index,
+        legacy_matched, error) && legacy_matched);
+    assert(::unlink((legacy_index.path + ".route-list").c_str()) == 0);
+    FakeTransport legacy_transport;
+    CompanionTools legacy_client(legacy_transport);
+    CompanionUi legacy_ui(legacy_client, {{0, "Public", secret}}, legacy_state, identity);
+    legacy_ui.key(UiKey::Enter);
+    legacy_ui.key(UiKey::ViewRoute);
+    assert(legacy_ui.screen() == UiScreen::MessageRouteList &&
+           legacy_ui.selectedMessageRouteCountForTest() == 1);
+
+    assert(LanguageStore(state + "/language").save(kPolishLanguage, error));
+    FakeTransport polish_transport;
+    CompanionTools polish_client(polish_transport);
+    CompanionUi polish_ui(polish_client, {{0, "Public", secret}}, state, identity);
+    polish_ui.setContacts({long_relay});
+    polish_ui.key(UiKey::Enter);
+    polish_ui.key(UiKey::ViewRoute);
+    assert(polish_ui.screen() == UiScreen::MessageRouteList);
+    assert(uiText(polish_ui.language(), "message.route_list_hint") ==
+           "F/X Wybierz · Enter Otwórz · Esc Wróć");
+    assert(lvTreeHasLabelText(lv_screen_active(), "1 hop · 1 rozpoznany przekaźnik"));
+    assert(saveSimulatorScreenshot(out + "/message-route-list-pl-320x170.ppm"));
+  }
+
+  // The route-list footer names the Cardputer's F/X navigation keys, and
+  // both those keys and standard arrows move between independently named
+  // last-hop relays. Enter opens the complete path selected by either input.
+  {
+    const std::string state = out + "/message-route-list-distinct-relays";
+    std::filesystem::remove_all(state);
+    const std::vector<uint8_t> secret(16, 0x31);
+    const std::vector<uint8_t> identity(32, 0x78);
+    ChannelHistoryStore store(state);
+    ChannelHistory history;
+    StoredUiMessage message{1800000140, false, "", "Two relay paths", 0xff};
+    message.routes = {
+        {2, {0x33, 0x44}, true, 32, 1800000142}, // Two hops, 8.0 dB.
+        {1, {0x22}, true, 50, 1800000141},       // One hop, 12.5 dB.
+    };
+    history.messages.push_back(message);
+    std::string error;
+    assert(store.save(identity, 0, "Public",
+        channelSecretFingerprint(secret.data(), secret.size()), history, error));
+
+    auto contactFor = [](const std::string& name, uint8_t prefix) {
+      Contact contact;
+      contact.name = name;
+      std::vector<uint8_t> key(32, 0);
+      key[0] = prefix;
+      contact.public_key = hex(key.data(), key.size());
+      contact.type = 2;
+      return contact;
+    };
+    FakeTransport transport;
+    CompanionTools client(transport);
+    CompanionUi ui(client, {{0, "Public", secret}}, state, identity);
+    ui.setContacts({contactFor("BIA Waska", 0x22),
+                    contactFor("Waska North", 0x44),
+                    contactFor("Relay First", 0x33)});
+    ui.key(UiKey::Enter);
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList &&
+           ui.selectedMessageRouteCountForTest() == 2);
+    assert(uiText(kEnglishLanguage, "message.route_list_hint") ==
+           "F/X Select · Enter Open · Esc Back");
+    assert(lvTreeHasLabelText(lv_screen_active(), "Waska North"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "8.0 dB"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "BIA Waska"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "12.5 dB"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "2 hops · 2 known relays"));
+    assert(lvTreeHasLabelText(lv_screen_active(), "1 hop · 1 known relay"));
+    assert(saveSimulatorScreenshot(out + "/message-route-list-two-named-relays-320x170.ppm"));
+
+    assert(EvdevKeyboard::keyEvent(KEY_X, 1, false, false, ui));
+    assert(ui.selectedMessageRouteForTest() == 1);
+    assert(EvdevKeyboard::keyEvent(KEY_F, 1, false, false, ui));
+    assert(ui.selectedMessageRouteForTest() == 0);
+    assert(EvdevKeyboard::keyEvent(KEY_DOWN, 1, false, false, ui));
+    assert(ui.selectedMessageRouteForTest() == 1);
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::MessageRoute &&
+           lvTreeHasLabelText(lv_screen_active(), "Hop 1: BIA Waska"));
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::MessageRouteList && ui.selectedMessageRouteForTest() == 1);
+    assert(EvdevKeyboard::keyEvent(KEY_UP, 1, false, false, ui));
+    assert(ui.selectedMessageRouteForTest() == 0);
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::MessageRoute &&
+           lvTreeHasLabelText(lv_screen_active(), "Hop 1: Relay First") &&
+           lvTreeHasLabelText(lv_screen_active(), "Hop 2: Waska North"));
+  }
+  {
+    const std::string outgoing_state = out + "/outgoing-heard-relay-count";
+    std::filesystem::remove_all(outgoing_state);
+    const std::vector<uint8_t> secret(16, 0x31);
+    const std::vector<uint8_t> identity(32, 0x78);
+    ChannelHistoryStore store(outgoing_state);
+    ChannelHistory history;
+    StoredUiMessage message{1800000143, true, "Accepted", "Outgoing with two relays", 0xff};
+    message.routes = {
+        {1, {0x22}, true, -12, 1800000145, true},
+        {2, {0x11, 0x44}, true, 8, 1800000144, true},
+    };
+    history.messages.push_back(message);
+    std::string error;
+    assert(store.save(identity, 0, "Public",
+        channelSecretFingerprint(secret.data(), secret.size()), history, error));
+    FakeTransport transport;
+    CompanionTools client(transport);
+    CompanionUi ui(client, {{0, "Public", secret}}, outgoing_state, identity);
+    ui.key(UiKey::Enter);
+    assert(ui.screen() == UiScreen::Conversation);
+    ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList &&
+           ui.selectedMessageRouteCountForTest() == 2 &&
+           lvTreeHasLabelText(lv_screen_active(), "Heard relays"));
+    ui.key(UiKey::Back);
+    ui.key(UiKey::Enter);
+    assert(ui.messageDetailOpen() && lvTreeHasLabelText(lv_screen_active(), "Heard from 2 relays"));
+  }
   testChannelRegionSettings(out);
   testVisualAlertSettings(out);
+  testDirectStatusLine(out);
+
+  // The same persisted row-state mapping uses the existing Polish UI strings.
+  {
+    const std::string tx_status_dir = out + "/channel-tx-status-polish";
+    std::filesystem::remove_all(tx_status_dir);
+    std::filesystem::create_directories(tx_status_dir);
+    std::string error;
+    assert(LanguageStore(tx_status_dir + "/language").save(kPolishLanguage, error));
+    FakeTransport tx_io;
+    tx_io.on_send = [&](const std::vector<uint8_t>& command) {
+      if (!command.empty() && (command[0] == 54 || command[0] == 67))
+        tx_io.incoming.push_back({0});
+    };
+    CompanionTools tx_client(tx_io);
+    CompanionUi tx_ui(tx_client, {{0, "Public", std::vector<uint8_t>(16, 0x31)}},
+                      tx_status_dir, std::vector<uint8_t>(32, 0x62));
+    tx_ui.key(UiKey::Enter);
+    tx_ui.key(UiKey::Tab);
+    for (char c : std::string("status")) tx_ui.text(static_cast<uint32_t>(c));
+    tx_ui.key(UiKey::Send);
+    assert(tx_ui.outgoingMessageStatusForTest(0) == "W kolejce");
+    const auto& tracked = tx_io.outgoing.back();
+    uint32_t tx_id = 0;
+    for (int i = 0; i < 4; ++i)
+      tx_id |= static_cast<uint32_t>(tracked[7 + i]) << (8 * i);
+    std::vector<uint8_t> tx_result{0x91};
+    for (int i = 0; i < 4; ++i) tx_result.push_back(static_cast<uint8_t>(tx_id >> (8 * i)));
+    tx_result.push_back(1);
+    tx_io.incoming.push_back(std::move(tx_result));
+    tx_ui.pollCompanion(0);
+    assert(tx_ui.outgoingMessageStatusForTest(0) == "Wysłano");
+    tx_ui.key(UiKey::Tab);
+    tx_ui.text('x');
+    tx_ui.key(UiKey::Send);
+    assert(tx_ui.outgoingMessageStatusForTest(1) == "W kolejce");
+    const auto& failed_send = tx_io.outgoing.back();
+    uint32_t failed_tx_id = 0;
+    for (int i = 0; i < 4; ++i)
+      failed_tx_id |= static_cast<uint32_t>(failed_send[7 + i]) << (8 * i);
+    std::vector<uint8_t> failed_result{0x91};
+    for (int i = 0; i < 4; ++i) failed_result.push_back(static_cast<uint8_t>(failed_tx_id >> (8 * i)));
+    failed_result.push_back(0);
+    tx_io.incoming.push_back(std::move(failed_result));
+    tx_ui.pollCompanion(0);
+    assert(tx_ui.outgoingMessageStatusForTest(1) == "Nie wysłano");
+  }
 
   // Share-position labels distinguish the built-in Public channel from
   // hashtag channels and preserve ordinary/private channel names verbatim.
@@ -2720,9 +3281,9 @@ int main(int argc, char** argv) {
     nav_ui.key(UiKey::Tab);
     nav_ui.text('x');
     nav_io.incoming.push_back({0});
-    nav_io.incoming.push_back({0}); // command 54 ack, then command 3 ack
+    nav_io.incoming.push_back({0}); // command 54 ack, then tracked channel send ack
     nav_ui.key(UiKey::Send);
-    assert(nav_io.outgoing.back().size() >= 3 && nav_io.outgoing.back()[0] == 3 &&
+    assert(nav_io.outgoing.back().size() >= 11 && nav_io.outgoing.back()[0] == 67 &&
            nav_io.outgoing.back()[2] == 6);
     nav_ui.key(UiKey::Back);
 
@@ -3195,7 +3756,7 @@ int main(int argc, char** argv) {
           io.incoming.push_back(cli("OK"));
         } else if (!command.empty() && command[0] == 54) {
           io.incoming.push_back({0});
-        } else if (!command.empty() && command[0] == 3) {
+        } else if (!command.empty() && command[0] == 67) {
           io.incoming.push_back({0});
         }
       };
@@ -3219,8 +3780,8 @@ int main(int argc, char** argv) {
       assert(io.outgoing.size() == 6);
       assert(configured(io.outgoing[2], "gps diag"));
       assert(io.outgoing[3] == std::vector<uint8_t>({54, 0}));
-      assert(io.outgoing[4].size() > 7 && io.outgoing[4][0] == 3);
-      const std::string sent_text(io.outgoing[4].begin() + 7, io.outgoing[4].end());
+      assert(io.outgoing[4].size() > 11 && io.outgoing[4][0] == 67);
+      const std::string sent_text(io.outgoing[4].begin() + 11, io.outgoing[4].end());
       assert(sent_text == "[LOC]51.12345,-0.12345");
       assert(configured(io.outgoing[5], "gps off"));
       assert(!ui.shareTemporaryGpsForTest());
@@ -3243,7 +3804,7 @@ int main(int argc, char** argv) {
         if (configured(command, "gps diag")) {
           io.incoming.push_back(cli("req:1 enabled:1 available:1 state:valid sats:6 lat:50.06143 lon:19.93658 age_ms:250 error:none"));
         } else if (!command.empty() && command[0] == 2) {
-          io.incoming.push_back({6, 0, 0x34, 0x12, 0, 0, 0x10, 0, 0, 0});
+          io.incoming.push_back({6, 0, 0x34, 0x12, 0, 0, 0xe8, 0x03, 0, 0});
         }
       };
       clickToolsShare(ui);
@@ -3281,14 +3842,14 @@ int main(int argc, char** argv) {
               ? "req:1 enabled:1 available:1 state:stale sats:4 lat:51.00000 lon:-0.10000 age_ms:9000 error:none"
               : "req:1 enabled:1 available:1 state:valid sats:7 lat:51.00001 lon:-0.10001 age_ms:400 error:none"));
         } else if (!command.empty() && command[0] == 54) io.incoming.push_back({0});
-        else if (!command.empty() && command[0] == 3) io.incoming.push_back({0});
+        else if (!command.empty() && command[0] == 67) io.incoming.push_back({0});
       };
       openChannelConfirmation(ui);
       ui.pollCompanion(0);
       assert(io.outgoing.size() == 1 && ui.screen() == UiScreen::SharePositionWaiting);
       ui.pollShareNowForTest();
       assert(io.outgoing.size() == 4 && io.outgoing[1][0] == 66 &&
-             io.outgoing[2] == std::vector<uint8_t>({54, 0}) && io.outgoing[3][0] == 3);
+             io.outgoing[2] == std::vector<uint8_t>({54, 0}) && io.outgoing[3][0] == 67);
       assert(ui.shareResultForTest() == "share.sent");
     }
 
@@ -3496,10 +4057,10 @@ int main(int argc, char** argv) {
     for (char c : std::string("On my way; see you there."))
       preview_ui.text(static_cast<uint32_t>(c));
     preview_io.incoming.push_back({0}); // command 54 reset acknowledgement.
-    preview_io.incoming.push_back({0}); // Companion accepts command 3.
+    preview_io.incoming.push_back({0}); // Companion accepts the tracked channel send.
     preview_ui.key(UiKey::Send);
     assert(preview_ui.messages().back().outgoing &&
-           preview_ui.messages().back().state == "Accepted");
+           preview_ui.messages().back().state == "Queued");
     assert(!preview_ui.composerFocused() && preview_ui.selectedMessage() == 4);
     assert(saveSimulatorScreenshot(out + "/channel-reading-320x170.ppm"));
   }
@@ -3587,8 +4148,8 @@ int main(int argc, char** argv) {
     assert(!reply_ui.composerFocused());
     assert(reply_ui.messages().back().outgoing);
     assert(reply_ui.messages().back().text == prefix + "Dzięki!");
-    assert(reply_io.outgoing.back()[0] == 3);
-    assert(std::string(reply_io.outgoing.back().begin() + 7,
+    assert(reply_io.outgoing.back()[0] == 67);
+    assert(std::string(reply_io.outgoing.back().begin() + 11,
                        reply_io.outgoing.back().end()) == prefix + "Dzięki!");
     reply_ui.key(UiKey::Tab);
     for (const char ch : std::string("@[CardputerZero]"))
@@ -3741,7 +4302,7 @@ int main(int argc, char** argv) {
     limit_ui.key(UiKey::Send);
     assert(limit_io.outgoing.size() == sends_before_block + 2);
     assert(limit_io.outgoing[sends_before_block] == std::vector<uint8_t>({54, 0}));
-    assert(limit_io.outgoing.back()[0] == 3);
+    assert(limit_io.outgoing.back()[0] == 67);
   }
 
   // DM replies have no textual recipient prefix. UTF-8 accounting counts
@@ -3827,10 +4388,10 @@ int main(int argc, char** argv) {
   assert(ui.composerFocused());
   io.send_enabled = true;
 
-  // An official RESP_CODE_OK means the Companion accepted the command. It
-  // does not establish RF delivery, so the UI uses that exact status.
+  // An official RESP_CODE_OK means the Companion queued the command. Radio
+  // completion arrives later in a correlated push event.
   io.incoming.push_back({0}); // command 54 reset.
-  io.incoming.push_back({0}); // command 3 accepted.
+  io.incoming.push_back({0}); // tracked channel command accepted.
   assert(EvdevKeyboard::keyEvent(KEY_ENTER, 1, true, true, ui));
   const size_t accepted_send_count = io.outgoing.size();
   assert(EvdevKeyboard::keyEvent(KEY_ENTER, 2, true, true, ui));
@@ -3838,9 +4399,9 @@ int main(int argc, char** argv) {
   assert(ui.draft().empty());
   assert(!ui.composerFocused());
   assert(ui.status() == "TCP connected");
-  assert(ui.messages().size() == 1 && ui.messages()[0].state == "Accepted");
+  assert(ui.messages().size() == 1 && ui.messages()[0].state == "Queued");
   assert(saveSimulatorScreenshot(out + "/channel-accepted-no-indicator-320x170.ppm"));
-  assert(io.outgoing.back()[0] == 3 && io.outgoing.back()[1] == 0 && io.outgoing.back()[2] == 2);
+  assert(io.outgoing.back()[0] == 67 && io.outgoing.back()[1] == 0 && io.outgoing.back()[2] == 2);
 
   // PUSH_MSG_WAITING triggers CMD_SYNC_NEXT_MESSAGE; the v3 channel frame is
   // decoded and added to the selected conversation without another network.
@@ -4342,7 +4903,7 @@ int main(int argc, char** argv) {
     editor.key(UiKey::Send);
     assert(!editor.composerFocused() && editor.draft().empty());
     assert(editor.messages().back().text == multiline_draft &&
-           editor.messages().back().state == "Accepted" && editor.messages().back().outgoing);
+           editor.messages().back().state == "Queued" && editor.messages().back().outgoing);
     assert(editor.selectedMessage() == editor.messages().size() - 1 &&
            editor.selectedMessage() >= editor.messageOffset() &&
            editor.selectedMessage() < editor.messageOffset() + 4);
@@ -4388,13 +4949,15 @@ int main(int argc, char** argv) {
     editor_io.send_enabled = false;
     editor.key(UiKey::Send);
     assert(editor.composerFocused() && editor.draft() == draft);
+    assert(editor.messages().size() == 2 && editor.messages().back().state == "Failed");
     editor.key(UiKey::Back);
-    assert(!editor.composerFocused() && editor.selectedMessage() == 0);
+    assert(!editor.composerFocused() && editor.selectedMessage() == 1);
     editor.key(UiKey::Tab);
     editor_io.send_enabled = true;
     assert(EvdevKeyboard::keyEvent(KEY_ENTER, 1, true, true, editor));
     assert(!editor.composerFocused() && editor.draft().empty());
-    assert(editor.messages().back().text == draft && editor.messages().back().state == "Accepted");
+    assert(editor.messages().back().text == draft &&
+           editor.messages().back().state == "Waiting for confirmation");
     assert(editor_io.outgoing.back()[0] == 2 &&
            std::string(editor_io.outgoing.back().begin() + 13, editor_io.outgoing.back().end()) == draft);
   }
@@ -4892,7 +5455,7 @@ int main(int argc, char** argv) {
     prototype_io.incoming.push_back({0});
     prototype_io.incoming.push_back({0});
     prototype.key(UiKey::Send);
-    assert(prototype.messages().back().outgoing && prototype.messages().back().state == "Accepted");
+    assert(prototype.messages().back().outgoing && prototype.messages().back().state == "Queued");
     assert(!prototype.composerFocused()); // accepted send returns to the message list
     assert(prototype.selectedMessage() == prototype.messages().size() - 1 &&
            prototype.messageOffset() <= prototype.selectedMessage() &&
@@ -5116,7 +5679,7 @@ int main(int argc, char** argv) {
     history_io.incoming.push_back({0}); // command 54 reset acknowledgement.
     history_io.incoming.push_back({0}); // official command 3 RESP_CODE_OK
     history_ui.key(UiKey::Send);
-    assert(history_ui.messages().size() == 3 && history_ui.messages().back().state == "Accepted");
+    assert(history_ui.messages().size() == 3 && history_ui.messages().back().state == "Queued");
     assert(!history_ui.composerFocused());
     history_ui.key(UiKey::Tab);
     for (char c : std::string("draft")) history_ui.text(static_cast<uint32_t>(c));
@@ -5253,7 +5816,7 @@ int main(int argc, char** argv) {
     CompanionUi history_ui(history_client, persistent_channels, history_dir, identity_a);
     assert(history_ui.messages().size() == 3 && history_ui.unreadCount(0) == 0);
     assert(history_ui.messages()[0].text == "same text" && history_ui.messages()[1].text == "same text");
-    assert(history_ui.messages().back().state == "Accepted" && history_ui.draft().empty());
+    assert(history_ui.messages().back().state == "Queued" && history_ui.draft().empty());
   }
   {
     struct stat file_stat{};
@@ -5365,9 +5928,11 @@ int main(int argc, char** argv) {
       for (char c : std::string("there")) dm_ui.text(static_cast<uint32_t>(c));
       assert(dm_ui.draft() == "Hello\nthere");
       sent_time = static_cast<uint32_t>(std::time(nullptr));
+      dm_ui.setSendTimestampForTest(sent_time);
       assert(EvdevKeyboard::keyEvent(KEY_ENTER, 1, true, true, dm_ui));
       assert(dm_ui.messages().size() == 1 && dm_ui.messages()[0].text == "Hello\nthere");
-      assert(dm_ui.messages()[0].state == "Accepted");
+      assert(dm_ui.messages()[0].state == "Waiting for confirmation");
+      assertStatusLineFits(dm_ui, "Sending", LV_SYMBOL_REFRESH);
       assert(dm_ui.messages()[0].timestamp >= sent_time &&
              dm_ui.messages()[0].timestamp <= sent_time + 1);
       assert(!dm_ui.messages()[0].state.empty() && dm_ui.messages()[0].state != "Delivered");
@@ -5385,7 +5950,7 @@ int main(int argc, char** argv) {
       wrong_ack.insert(wrong_ack.end(), {35, 0, 0, 0});
       dm_io.incoming.push_back(std::move(wrong_ack));
       dm_ui.pollCompanion(1);
-      assert(dm_ui.messages()[0].state == "Accepted");
+      assert(dm_ui.messages()[0].state == "Waiting for confirmation");
 
       // Only an ACK with the exact code returned for this DM confirms delivery.
       std::vector<uint8_t> ack{0x82};
@@ -5393,8 +5958,9 @@ int main(int argc, char** argv) {
       ack.insert(ack.end(), {35, 0, 0, 0});
       dm_io.incoming.push_back(std::move(ack));
       dm_ui.pollCompanion(1);
-    assert(dm_ui.messages()[0].state == "Delivered");
-    assert(saveSimulatorScreenshot(out + "/dm-delivered-indicator-320x170.ppm"));
+      assert(dm_ui.messages()[0].state == "Delivered");
+      assertStatusLineFits(dm_ui, "Delivered", LV_SYMBOL_OK);
+      assert(saveSimulatorScreenshot(out + "/dm-delivered-indicator-320x170.ppm"));
 
       const uint32_t sender_time = sent_time - 90;
       dm_io.incoming = {{0x83}, directQueueFrame(remote_key, sender_time,
@@ -5474,19 +6040,59 @@ int main(int argc, char** argv) {
       editor_io.send_enabled = false;
       editor.key(UiKey::Send);
       assert(editor.composerFocused() && editor.draft() == draft);
+      assert(editor.messages().size() == row_before + 2 &&
+             editor.messages().back().state == "Failed");
       editor.key(UiKey::Back);
-      assert(!editor.composerFocused() && editor.selectedMessage() == row_before &&
+      assert(!editor.composerFocused() && editor.selectedMessage() == row_before + 1 &&
              editor.messageOffset() == offset_before);
       editor.key(UiKey::Tab);
       editor_io.send_enabled = true;
       assert(EvdevKeyboard::keyEvent(KEY_ENTER, 1, true, true, editor));
       assert(!editor.composerFocused() && editor.draft().empty());
-      assert(editor.messages().back().text == draft && editor.messages().back().state == "Accepted");
+    assert(editor.messages().back().text == draft &&
+           editor.messages().back().state == "Waiting for confirmation");
       assert(editor.selectedMessage() == editor.messages().size() - 1 &&
              editor.selectedMessage() >= editor.messageOffset() &&
              editor.selectedMessage() < editor.messageOffset() + 4);
       assert(editor_io.outgoing.back()[0] == 2 &&
              std::string(editor_io.outgoing.back().begin() + 13, editor_io.outgoing.back().end()) == draft);
+    }
+    {
+      FakeTransport retry_io;
+      uint32_t ack_code = 0x61000000;
+      retry_io.on_send = [&](const std::vector<uint8_t>& command) {
+        if (command.size() >= 3 && command[0] == 2) {
+          std::vector<uint8_t> response{6, 0};
+          const uint32_t current_ack = ack_code++;
+          for (int i = 0; i < 4; ++i)
+            response.push_back(static_cast<uint8_t>(current_ack >> (i * 8)));
+          const uint32_t timeout = 20;
+          for (int i = 0; i < 4; ++i)
+            response.push_back(static_cast<uint8_t>(timeout >> (i * 8)));
+          retry_io.incoming.push_back(std::move(response));
+        }
+      };
+      CompanionTools retry_client(retry_io);
+      std::vector<Channel> retry_channels{{0, "Public", std::vector<uint8_t>(16, 0x29)}};
+      const std::string retry_dir = dm_dir + "-retry-screenshot";
+      std::filesystem::remove_all(retry_dir);
+      CompanionUi retry_ui(retry_client, retry_channels, retry_dir, identity_a);
+      retry_ui.setContacts({chat});
+      retry_ui.key(UiKey::Right);
+      retry_ui.key(UiKey::Enter);
+      retry_ui.key(UiKey::Tab);
+      for (char c : std::string("Retry status preview")) retry_ui.text(static_cast<uint32_t>(c));
+      retry_ui.key(UiKey::Send);
+      assert(retry_ui.messages().size() == 1 &&
+             retry_ui.messages()[0].state == "Waiting for confirmation");
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      retry_ui.pollCompanion(0);
+      assert(retry_io.outgoing.size() == 2 && retry_io.outgoing[0][2] == 0 &&
+             retry_io.outgoing[1][2] == 1);
+      assert(retry_ui.messages().size() == 1 &&
+             retry_ui.messages()[0].state == "Retrying 2/8");
+      assertStatusLineFits(retry_ui, "Sending (attempt 2/8)", LV_SYMBOL_REFRESH);
+      assert(saveSimulatorScreenshot(out + "/dm-retrying-2-of-8-320x170.ppm"));
     }
     {
       FakeTransport dm_io;
@@ -5513,6 +6119,68 @@ int main(int argc, char** argv) {
       other_local.key(UiKey::Enter);
       assert(other_local.messages().empty());
     }
+    // The packet encoder supports attempts 4..7 only when two tail bytes
+    // remain in the 160-byte payload. Check limits by UTF-8 byte count and
+    // ensure retries preserve the complete original text.
+    auto verify_dm_retry_byte_boundary = [&](size_t ascii_bytes, uint8_t expected_attempts) {
+      FakeTransport boundary_io;
+      uint32_t boundary_ack = 0x71000000;
+      boundary_io.on_send = [&](const std::vector<uint8_t>& command) {
+        if (command.size() >= 3 && command[0] == 2) {
+          std::vector<uint8_t> response{6, 0};
+          const uint32_t ack_code = boundary_ack++;
+          for (int i = 0; i < 4; ++i)
+            response.push_back(static_cast<uint8_t>(ack_code >> (i * 8)));
+          const uint32_t timeout = 1;
+          for (int i = 0; i < 4; ++i)
+            response.push_back(static_cast<uint8_t>(timeout >> (i * 8)));
+          boundary_io.incoming.push_back(std::move(response));
+        }
+      };
+      CompanionTools boundary_client(boundary_io);
+      std::vector<Channel> boundary_channels{{0, "Public", std::vector<uint8_t>(16, 0x29)}};
+      const std::string boundary_dir = dm_dir + "-retry-byte-boundary-" +
+          std::to_string(ascii_bytes + 2);
+      std::filesystem::remove_all(boundary_dir);
+      CompanionUi boundary_ui(boundary_client, boundary_channels, boundary_dir, identity_a);
+      boundary_ui.setContacts({chat});
+      boundary_ui.key(UiKey::Right);
+      boundary_ui.key(UiKey::Enter);
+      boundary_ui.key(UiKey::Tab);
+      for (size_t i = 0; i < ascii_bytes; ++i) boundary_ui.text('a');
+      boundary_ui.text(0x0105); // ą, two UTF-8 bytes
+      const std::string expected_text = std::string(ascii_bytes, 'a') + "ą";
+      assert(expected_text.size() == ascii_bytes + 2);
+      boundary_ui.key(UiKey::Send);
+      assert(boundary_ui.messages().size() == 1 &&
+             boundary_ui.messages()[0].text == expected_text);
+
+      std::vector<std::string> displayed_states{boundary_ui.messages()[0].state};
+      const auto deadline = std::chrono::steady_clock::now() +
+          std::chrono::seconds(expected_attempts);
+      while (boundary_io.outgoing.size() < expected_attempts &&
+             std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        boundary_ui.pollCompanion(0);
+        while (displayed_states.size() < boundary_io.outgoing.size())
+          displayed_states.push_back(boundary_ui.messages()[0].state);
+      }
+      assert(boundary_io.outgoing.size() == expected_attempts);
+      assert(displayed_states.size() == expected_attempts);
+      for (uint8_t attempt = 0; attempt < expected_attempts; ++attempt) {
+        const auto& command = boundary_io.outgoing[attempt];
+        assert(command.size() == 13 + expected_text.size());
+        assert(command[0] == 2 && command[2] == attempt);
+        assert(std::string(command.begin() + 13, command.end()) == expected_text);
+        if (attempt != 0) {
+          const std::string denominator = "/" + std::to_string(expected_attempts);
+          assert(displayed_states[attempt] ==
+              "Retrying " + std::to_string(attempt + 1) + denominator);
+        }
+      }
+    };
+    verify_dm_retry_byte_boundary(156, 8); // 156 ASCII + 2-byte ą = 158 bytes
+    verify_dm_retry_byte_boundary(157, 4); // 157 ASCII + 2-byte ą = 159 bytes
     {
       std::vector<uint8_t> different_remote = remote_key;
       different_remote[31] ^= 0x22;
@@ -7277,17 +7945,27 @@ int main(int argc, char** argv) {
     const size_t selected_message = ui.selectedMessage();
     const size_t message_offset = ui.messageOffset();
     ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList && !ui.messageDetailOpen() &&
+           ui.selectedMessageRouteCountForTest() == 1);
+    assert(saveSimulatorScreenshot(out + "/message-view-route-list-single-320x170.ppm"));
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::MessageRoute && !ui.messageDetailOpen());
     assert(saveSimulatorScreenshot(out + "/message-view-route-320x170.ppm"));
     ui.key(UiKey::Down);
     assert(ui.routeScrollPositionForTest() > 0);
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::MessageRouteList && ui.selectedMessageRouteForTest() == 0);
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::Conversation && !ui.messageDetailOpen() &&
            ui.selectedMessage() == selected_message && ui.messageOffset() == message_offset);
     ui.key(UiKey::Enter);
     assert(ui.messageDetailOpen());
     ui.key(UiKey::ViewRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList && ui.messageDetailOpen());
+    ui.key(UiKey::Enter);
     assert(ui.screen() == UiScreen::MessageRoute && ui.messageDetailOpen());
+    ui.key(UiKey::Back);
+    assert(ui.screen() == UiScreen::MessageRouteList && ui.messageDetailOpen());
     ui.key(UiKey::Back);
     assert(ui.screen() == UiScreen::Conversation && ui.messageDetailOpen());
     ui.key(UiKey::Enter); // Enter still opens Reply from the opened-message view.
@@ -7309,6 +7987,9 @@ int main(int argc, char** argv) {
            messages[0].path_len == 0x46 && messages[0].has_route &&
            messages[0].route_path_len == 0x46 && messages[0].hop_hashes == hop_hashes);
     reopened.key(UiKey::ViewRoute);
+    assert(reopened.screen() == UiScreen::MessageRouteList &&
+           reopened.selectedMessageRouteCountForTest() == 1);
+    reopened.key(UiKey::Enter);
     assert(reopened.screen() == UiScreen::MessageRoute);
     assert(saveSimulatorScreenshot(out + "/message-view-route-reopened-320x170.ppm"));
   }
@@ -7333,7 +8014,9 @@ int main(int argc, char** argv) {
     ui.key(UiKey::Enter);
     assert(ui.messages().size() == 1 && !ui.messages()[0].has_route);
     ui.key(UiKey::ViewRoute);
-    assert(ui.screen() == UiScreen::MessageRoute);
+    assert(ui.screen() == UiScreen::MessageRouteList &&
+           ui.selectedMessageRouteCountForTest() == 0);
+    assert(saveSimulatorScreenshot(out + "/message-view-route-unavailable-320x170.ppm"));
     assert(saveSimulatorScreenshot(out + "/message-view-route-unavailable-320x170.ppm"));
   }
 

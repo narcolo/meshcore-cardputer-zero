@@ -55,6 +55,57 @@ static std::vector<uint8_t> sent(uint32_t ack, uint32_t timeout_ms) {
 }
 
 int main() {
+  // The existing CMD_SEND_TXT_MSG attempt byte is passed through unchanged;
+  // the GUI's retry sequence uses values 0..7 without another wire command.
+  {
+    FakeTransport io; CompanionTools app(io); std::string error;
+    const std::vector<uint8_t> key(32, 0x31);
+    MessageDiagnostic first, retry;
+    io.incoming.push_back(sent(0x31313131, 1000));
+    assert(app.submitDirectMessage(key, "retry attempt", 101, first, error, 500, 0));
+    io.incoming.push_back(sent(0x31313131, 1000));
+    assert(app.submitDirectMessage(key, "retry attempt", 101, retry, error, 500, 1,
+                                   first.logical_id));
+    assert(io.outgoing.size() == 2 && io.outgoing[0].size() > 2 && io.outgoing[1].size() > 2);
+    assert(io.outgoing[0][0] == 2 && io.outgoing[0][1] == 0 && io.outgoing[0][2] == 0);
+    assert(io.outgoing[1][0] == 2 && io.outgoing[1][1] == 0 && io.outgoing[1][2] == 1);
+    assert(first.attempt == 0 && retry.attempt == 1 &&
+           first.id != retry.id && first.logical_id == retry.logical_id);
+    app.retainAckCorrelation(first.id, retry.deadline_ms + 900000);
+    assert(app.messages().at(first.id).ack_correlation_deadline_ms >=
+           retry.deadline_ms + 900000);
+    io.incoming.push_back({0x82, 0x31, 0x31, 0x31, 0x31, 9, 0, 0, 0});
+    Event ack_event;
+    assert(app.nextEvent(ack_event, 0) && ack_event.type == EventType::SendConfirmed);
+    assert(app.messages().at(first.id).state == DeliveryState::Delivered &&
+           app.messages().at(retry.id).state == DeliveryState::Delivered);
+
+    MessageDiagnostic attempt_seven;
+    io.incoming.push_back(sent(0x71717171, 1000));
+    assert(app.submitDirectMessage(key, "attempt seven", 102, attempt_seven, error, 500, 7));
+    assert(io.outgoing.back()[2] == 7 && attempt_seven.attempt == 7);
+    const size_t commands_before_bad_attempt = io.outgoing.size();
+    MessageDiagnostic rejected;
+    assert(!app.submitDirectMessage(key, "invalid attempt", 103, rejected, error, 500, 8));
+    assert(io.outgoing.size() == commands_before_bad_attempt);
+  }
+  // An ACK for a retry that arrives before RESP_CODE_SENT is still attached
+  // to the original logical row, even when its attempt ACK code differs.
+  {
+    FakeTransport io; CompanionTools app(io); std::string error;
+    const std::vector<uint8_t> key(32, 0x41);
+    MessageDiagnostic first, retry;
+    io.incoming.push_back(sent(0x41000000, 1000));
+    assert(app.submitDirectMessage(key, "early retry ACK", 111, first, error, 500, 0));
+    io.incoming.push_back({0x82, 0x00, 0x00, 0x00, 0x42, 11, 0, 0, 0});
+    io.incoming.push_back(sent(0x42000000, 1000));
+    assert(app.submitDirectMessage(key, "early retry ACK", 111, retry, error, 500, 1,
+                                   first.logical_id));
+    assert(retry.state == DeliveryState::Delivered);
+    assert(app.messages().at(first.id).state == DeliveryState::Delivered);
+    assert(app.messages().at(retry.id).state == DeliveryState::Delivered);
+  }
+
   // RX_LOG_DATA is retained separately from ordinary UI events, including
   // when it is interleaved with a queue-sync reply.
   {
@@ -469,6 +520,24 @@ int main() {
     assert(result.state == DeliveryState::Delivered && result.rtt_ms == 81);
   }
 
+  // The protocol carries only the ACK code. If two outstanding sends have
+  // the same code, leave both unconfirmed rather than assigning the ACK to
+  // whichever send was most recently registered.
+  {
+    FakeTransport io; CompanionTools app(io); std::string error;
+    std::vector<uint8_t> key(32, 0x49);
+    MessageDiagnostic first, second;
+    io.incoming.push_back(sent(0xabababab, 1000));
+    io.incoming.push_back(sent(0xabababab, 1000));
+    assert(app.submitDirectMessage(key, "same ack first", 201, first, error));
+    assert(app.submitDirectMessage(key, "same ack second", 202, second, error));
+    io.incoming.push_back({0x82, 0xab, 0xab, 0xab, 0xab, 20, 0, 0, 0});
+    Event event;
+    assert(app.nextEvent(event, 0) && event.type == EventType::SendConfirmed);
+    assert(app.messages().at(first.id).state == DeliveryState::AwaitingAck);
+    assert(app.messages().at(second.id).state == DeliveryState::AwaitingAck);
+  }
+
   // A late ACK upgrades a timed-out/unconfirmed message when its correlation
   // is still retained; it never changes another message's status.
   {
@@ -493,6 +562,15 @@ int main() {
     assert(!app.waitForMessage(sent_result.id, final_result, error));
     assert(final_result.state == DeliveryState::Unconfirmed);
     assert(error.find("unconfirmed") != std::string::npos);
+    assert(final_result.ack_correlation_deadline_ms > final_result.deadline_ms);
+    // Correlation is deliberately bounded. Advancing the diagnostic clock to
+    // its retention deadline releases the ACK code; a later push stays inert.
+    app.expireMessages(final_result.ack_correlation_deadline_ms);
+    assert(app.messages().at(sent_result.id).ack_code == 0);
+    io.incoming.push_back({0x82, 0x55, 0x55, 0x55, 0x55, 10, 0, 0, 0});
+    Event late_after_retention;
+    assert(app.nextEvent(late_after_retention, 0));
+    assert(app.messages().at(sent_result.id).state == DeliveryState::Unconfirmed);
   }
 
   // Route lookup uses CMD_GET_ADVERT_PATH and returns the official response.

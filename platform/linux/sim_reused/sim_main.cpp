@@ -59,7 +59,23 @@ void pumpSimRadioBridge(int tx_fd, int rx_fd, std::vector<uint8_t>& rx_pending) 
     size_t consumed = 0;
     while (rx_pending.size() - consumed >= 1) {
       const size_t packet_size = rx_pending[consumed];
-      if (!packet_size || packet_size > MAX_TRANS_UNIT) { consumed++; continue; }
+      // Test-only envelope: 00 A7 <signed SNR quarter-dB> <size> <raw packet>.
+      // Normal SimRadio packets keep the existing <size> <raw packet> form.
+      if (packet_size == 0) {
+        if (rx_pending.size() - consumed < 4) break;
+        if (rx_pending[consumed + 1] != 0xa7) { consumed++; continue; }
+        const int8_t snr_quarters = static_cast<int8_t>(rx_pending[consumed + 2]);
+        const size_t measured_size = rx_pending[consumed + 3];
+        if (!measured_size || measured_size > MAX_TRANS_UNIT) { consumed += 4; continue; }
+        if (rx_pending.size() - consumed < measured_size + 4) break;
+        radio_driver.injectRxWithMetrics(rx_pending.data() + consumed + 4,
+            static_cast<int>(measured_size), static_cast<float>(snr_quarters) / 4.0f, -72.0f);
+        fprintf(stderr, "SimRadio bridge injected measured %zu-byte packet SNR %.2f dB.\n",
+            measured_size, static_cast<double>(snr_quarters) / 4.0);
+        consumed += measured_size + 4;
+        continue;
+      }
+      if (packet_size > MAX_TRANS_UNIT) { consumed++; continue; }
       if (rx_pending.size() - consumed < packet_size + 1) break;
       radio_driver.injectRx(rx_pending.data() + consumed + 1, static_cast<int>(packet_size));
       fprintf(stderr, "SimRadio bridge injected %zu-byte packet.\n", packet_size);

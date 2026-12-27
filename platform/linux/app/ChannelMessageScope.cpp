@@ -7,6 +7,7 @@
 #include <array>
 #include <limits>
 #include <optional>
+#include <chrono>
 
 namespace meshcore_linux {
 namespace {
@@ -173,19 +174,20 @@ ChannelScopeResolution classify(const ParsedChannelPacket& packet,
 
 } // namespace
 
-ChannelScopeResolution resolveIncomingChannelScope(
+ChannelScopeResolution resolveIncomingChannelScopeWithRxMetadata(
     const std::vector<Channel>& channels,
-    const std::vector<std::vector<uint8_t>>& rx_log_frames,
+    const std::vector<RxLogFrame>& rx_log_frames,
     uint8_t channel_index, uint32_t sender_timestamp, const std::string& text,
     const std::vector<KnownFloodScope>& known_scopes) {
   std::vector<ChannelScopeResolution> associated;
   std::vector<std::vector<uint8_t>> associated_payloads;
   std::vector<ParsedChannelPacket> associated_packets;
+  std::vector<StoredMessageRoute> route_candidates;
   std::vector<size_t> matching_frames;
   size_t first_matching_frame = std::numeric_limits<size_t>::max();
   bool same_rf_packet = true;
   for (size_t frame_index = 0; frame_index < rx_log_frames.size(); ++frame_index) {
-    const auto& frame = rx_log_frames[frame_index];
+    const auto& frame = rx_log_frames[frame_index].frame;
     if (frame.size() < 4 || frame[0] != kRxLogData) continue;
     const std::vector<uint8_t> raw(frame.begin() + 3, frame.end());
     ParsedChannelPacket packet;
@@ -195,13 +197,32 @@ ChannelScopeResolution resolveIncomingChannelScope(
     auto classified = classify(packet, known_scopes);
     associated.push_back(std::move(classified));
     associated_payloads.push_back(packet.payload);
+    StoredMessageRoute observed_route;
+    observed_route.path_len = packet.path_len;
+    observed_route.hop_hashes = packet.hop_hashes;
+    observed_route.has_snr = true;
+    observed_route.snr_quarters = static_cast<int8_t>(frame[1]);
+    observed_route.last_seen_epoch_ms = rx_log_frames[frame_index].received_epoch_ms;
+    if (observed_route.last_seen_epoch_ms == 0) {
+      const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      observed_route.last_seen_epoch_ms = static_cast<uint64_t>(std::max<int64_t>(0, epoch));
+    }
+    auto same_path = std::find_if(route_candidates.begin(), route_candidates.end(),
+        [&](const StoredMessageRoute& route) {
+          return route.path_len == observed_route.path_len &&
+              route.hop_hashes == observed_route.hop_hashes;
+        });
+    if (same_path == route_candidates.end()) route_candidates.push_back(std::move(observed_route));
+    else if (observed_route.last_seen_epoch_ms >= same_path->last_seen_epoch_ms)
+      *same_path = std::move(observed_route);
     if (first_matching_frame == std::numeric_limits<size_t>::max()) {
       first_matching_frame = frame_index;
     } else {
       const auto& first_frame = rx_log_frames[first_matching_frame];
-      same_rf_packet = same_rf_packet && first_frame.size() >= 3 &&
-          first_frame.size() - 3 == raw.size() &&
-          std::equal(raw.begin(), raw.end(), first_frame.begin() + 3);
+      same_rf_packet = same_rf_packet && first_frame.frame.size() >= 3 &&
+          first_frame.frame.size() - 3 == raw.size() &&
+          std::equal(raw.begin(), raw.end(), first_frame.frame.begin() + 3);
     }
     associated_packets.push_back(std::move(packet));
     matching_frames.push_back(frame_index);
@@ -220,7 +241,18 @@ ChannelScopeResolution resolveIncomingChannelScope(
   // and a reverse lookup can attach the wrong scope. In that case preserve
   // the label as unknown rather than choosing an unprovable association.
   ChannelScopeResolution result = associated.back();
+  result.routes = std::move(route_candidates);
+  std::stable_sort(result.routes.begin(), result.routes.end(),
+      [](const StoredMessageRoute& a, const StoredMessageRoute& b) {
+        return a.last_seen_epoch_ms > b.last_seen_epoch_ms;
+      });
   const auto& selected_packet = associated_packets.back();
+  result.payload_identity_unambiguous = std::all_of(associated_payloads.begin(),
+      associated_payloads.end(), [&](const std::vector<uint8_t>& payload) {
+        return payload == associated_payloads.back();
+      });
+  if (result.payload_identity_unambiguous) result.payload_identity = associated_payloads.back();
+  else result.routes.clear();
   if (same_rf_packet) {
     result.has_route = true;
     result.path_len = selected_packet.path_len;
@@ -236,6 +268,48 @@ ChannelScopeResolution resolveIncomingChannelScope(
   }
   result.matching_rx_frames = std::move(matching_frames);
   return result;
+}
+
+bool decodeIncomingChannelRoute(const std::vector<Channel>& channels,
+                                const RxLogFrame& rx_log,
+                                ChannelRouteObservation& observation) {
+  observation = {};
+  const auto& frame = rx_log.frame;
+  if (frame.size() < 4 || frame[0] != kRxLogData) return false;
+  ParsedChannelPacket packet;
+  if (!decodeChannelPacket(std::vector<uint8_t>(frame.begin() + 3, frame.end()),
+                           channels, packet)) return false;
+  observation.channel_index = packet.channel_index;
+  observation.sender_timestamp = packet.timestamp;
+  observation.text = std::move(packet.text);
+  observation.payload_identity = std::move(packet.payload);
+  observation.route.path_len = packet.path_len;
+  observation.route.hop_hashes = std::move(packet.hop_hashes);
+  observation.route.has_snr = true;
+  observation.route.snr_quarters = static_cast<int8_t>(frame[1]);
+  observation.route.last_seen_epoch_ms = rx_log.received_epoch_ms;
+  if (observation.route.last_seen_epoch_ms == 0) {
+    const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    observation.route.last_seen_epoch_ms = static_cast<uint64_t>(std::max<int64_t>(0, epoch));
+  }
+  return true;
+}
+
+ChannelScopeResolution resolveIncomingChannelScope(
+    const std::vector<Channel>& channels,
+    const std::vector<std::vector<uint8_t>>& rx_log_frames,
+    uint8_t channel_index, uint32_t sender_timestamp, const std::string& text,
+    const std::vector<KnownFloodScope>& known_scopes) {
+  std::vector<RxLogFrame> received;
+  received.reserve(rx_log_frames.size());
+  const auto steady_now = std::chrono::steady_clock::now();
+  const auto epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  for (const auto& frame : rx_log_frames)
+    received.push_back({frame, steady_now, static_cast<uint64_t>(std::max<int64_t>(0, epoch))});
+  return resolveIncomingChannelScopeWithRxMetadata(channels, received, channel_index,
+      sender_timestamp, text, known_scopes);
 }
 
 } // namespace meshcore_linux

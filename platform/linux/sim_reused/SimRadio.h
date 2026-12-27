@@ -5,6 +5,7 @@
 #include <ctime>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include "SimInstance.h"
 
 // mesh::Radio implementation for the native sim build. Mirrors the
@@ -41,6 +42,8 @@ class SimRadio : public mesh::Radio {
   struct QueuedPacket {
     uint8_t data[MAX_TRANS_UNIT];
     int len = 0;
+    float snr = 40.0f;
+    float rssi = -60.0f;
   };
   static const int QUEUE_CAP = 16;
   QueuedPacket _tx_queue[QUEUE_CAP];
@@ -54,6 +57,8 @@ public:
   int recvRaw(uint8_t* bytes, int sz) override {
     if (_rx_count == 0) return 0;
     QueuedPacket& p = _rx_queue[_rx_head];
+    _last_snr = p.snr;
+    _last_rssi = p.rssi;
     int n = p.len < sz ? p.len : sz;
     memcpy(bytes, p.data, n);
     _rx_head = (_rx_head + 1) % QUEUE_CAP;
@@ -73,6 +78,17 @@ public:
   }
 
   bool startSendRaw(const uint8_t* bytes, int len) override {
+    // Test harness hook: placing this sentinel in the Companion working
+    // directory makes the next group-text radio start fail once. This goes
+    // through Dispatcher's real logTxFail callback and is absent by default.
+    if (len > 0 && ((bytes[0] >> 2) & 0x0f) == PAYLOAD_TYPE_GRP_TXT) {
+      FILE* fail = std::fopen(".sim-fail-next-group-tx", "rb");
+      if (fail) {
+        std::fclose(fail);
+        std::remove(".sim-fail-next-group-tx");
+        return false;
+      }
+    }
     n_sent++;
     if (len > 0) {
       int n = len > MAX_TRANS_UNIT ? MAX_TRANS_UNIT : len;
@@ -182,6 +198,10 @@ public:
   // make room rather than blocking -- a real radio would just drop an
   // over-the-air packet it couldn't buffer either).
   bool injectRx(const uint8_t* data, int len) {
+    return injectRxWithMetrics(data, len, _last_snr, _last_rssi);
+  }
+
+  bool injectRxWithMetrics(const uint8_t* data, int len, float snr, float rssi) {
     if (len <= 0 || len > MAX_TRANS_UNIT) return false;
     if (_rx_count == QUEUE_CAP) {
       _rx_head = (_rx_head + 1) % QUEUE_CAP;
@@ -191,6 +211,8 @@ public:
     int idx = (_rx_head + _rx_count) % QUEUE_CAP;
     memcpy(_rx_queue[idx].data, data, len);
     _rx_queue[idx].len = len;
+    _rx_queue[idx].snr = snr;
+    _rx_queue[idx].rssi = rssi;
     _rx_count++;
     return true;
   }

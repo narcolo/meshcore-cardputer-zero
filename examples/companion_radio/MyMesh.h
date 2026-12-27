@@ -26,6 +26,9 @@
 #include <helpers/CompanionNodePrefs.h>
 
 #include <RTClib.h>
+#if defined(MESHCORE_LINUX_DYNAMIC_CONTACTS)
+#include <map>
+#endif
 #include <helpers/ArduinoHelpers.h>
 #include <helpers/BaseSerialInterface.h>
 #include <helpers/IdentityStore.h>
@@ -174,6 +177,10 @@ protected:
   uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const override;
   uint32_t calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const override;
   void onSendTimeout() override;
+#if defined(MESHCORE_LINUX_DYNAMIC_CONTACTS)
+  void logTx(mesh::Packet* packet, int len) override;
+  void logTxFail(mesh::Packet* packet, int len) override;
+#endif
 
   // DataStoreHost methods
   bool onContactLoaded(const ContactInfo& contact) override { return addContact(contact); }
@@ -202,6 +209,12 @@ public:
   bool hasPendingWork() const;
 
 private:
+#if defined(MESHCORE_LINUX_DYNAMIC_CONTACTS)
+  bool sendTrackedChannelMessage(uint32_t timestamp, mesh::GroupChannel& channel,
+                                 const char* text, int text_len, uint32_t tx_id);
+  void reportTrackedChannelTx(mesh::Packet* packet, bool success);
+  std::map<mesh::Packet*, uint32_t> tracked_channel_tx_ids_;
+#endif
   friend class MyMeshIncomingQueueTestAccess;
   friend class MyMeshContactCapacityTestAccess;
   friend class MyMeshAdvertLocationTestAccess;

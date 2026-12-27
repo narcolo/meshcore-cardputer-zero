@@ -25,7 +25,7 @@ class FrameTransport {
 
 enum class EventType { NewAdvert, AdvertUpdated, PathUpdated, SendConfirmed, MessageWaiting, StatusResponse,
                        LoginSuccess, LoginFail, BinaryResponse, ControlData, TraceData, CliReply,
-                       ContactDeleted, ContactsFull, RxLogData, Other };
+                       ContactDeleted, ContactsFull, RxLogData, ChannelTxResult, Other };
 
 struct Event {
   EventType type = EventType::Other;
@@ -36,6 +36,7 @@ struct Event {
 struct RxLogFrame {
   std::vector<uint8_t> frame;
   std::chrono::steady_clock::time_point received;
+  uint64_t received_epoch_ms = 0;
 };
 
 struct Contact {
@@ -72,10 +73,16 @@ struct IncomingMessage {
 enum class DeliveryState { AwaitingAck, Delivered, Unconfirmed };
 struct MessageDiagnostic {
   uint64_t id = 0;
+  // Retransmission attempts share one logical id while retaining separate
+  // ACK timeout records and per-attempt ids.
+  uint64_t logical_id = 0;
   uint32_t ack_code = 0;
   uint32_t timeout_ms = 0;
   uint32_t rtt_ms = 0;
   uint64_t deadline_ms = 0;
+  // ACK correlation remains available through the bounded late-ACK window.
+  uint64_t ack_correlation_deadline_ms = 0;
+  uint8_t attempt = 0;
   DeliveryState state = DeliveryState::AwaitingAck;
 };
 
@@ -205,6 +212,9 @@ class CompanionTools {
   bool sendChannelMessage(uint8_t channel_index, const std::string& text,
                           uint32_t timestamp, std::string& error,
                           int timeout_ms = 5000);
+  bool sendTrackedChannelMessage(uint8_t channel_index, const std::string& text,
+                                 uint32_t timestamp, uint32_t tx_id,
+                                 std::string& error, int timeout_ms = 5000);
   // CMD_SET_FLOOD_SCOPE_KEY (54). An empty key resets the per-connection
   // override to the saved Companion default; force_unscoped selects mode 1.
   bool setFloodScopeOverride(const std::vector<uint8_t>& scope_key,
@@ -272,7 +282,9 @@ class CompanionTools {
                  std::string& error, int timeout_ms = 15000);
   bool submitDirectMessage(const std::vector<uint8_t>& public_key, const std::string& text,
                            uint32_t timestamp, MessageDiagnostic& diagnostic,
-                           std::string& error, int timeout_ms = 5000);
+                           std::string& error, int timeout_ms = 5000,
+                           uint8_t attempt = 0, uint64_t retry_group_id = 0);
+  void retainAckCorrelation(uint64_t message_id, uint64_t deadline_ms);
   bool waitForMessage(uint64_t message_id, MessageDiagnostic& diagnostic, std::string& error);
 
   // Wait for a companion event while continuing to process ACKs and expiry.
@@ -299,6 +311,7 @@ class CompanionTools {
   FrameTransport& transport_;
   std::deque<Event> events_;
   std::deque<RxLogFrame> rx_log_frames_;
+  uint64_t last_rx_log_epoch_ms_ = 0;
   uint64_t event_sequence_ = 0;
   std::map<uint64_t, MessageDiagnostic> messages_;
   std::map<uint32_t, uint64_t> ack_to_message_;

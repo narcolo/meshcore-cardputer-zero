@@ -8,6 +8,17 @@
 
 namespace meshcore_linux {
 
+struct StoredMessageRoute {
+  uint8_t path_len = 0xff;
+  std::vector<uint8_t> hop_hashes;
+  bool has_snr = false;
+  int8_t snr_quarters = 0;
+  uint64_t last_seen_epoch_ms = 0;
+  // Outgoing-message observations keep one freshest path per recorded
+  // last-hop relay ID instead of retaining every distinct path.
+  bool dedupe_by_last_hop = false;
+};
+
 struct StoredUiMessage {
   uint32_t timestamp = 0;
   bool outgoing = false;
@@ -18,11 +29,7 @@ struct StoredUiMessage {
   bool has_route = false;
   uint8_t route_path_len = 0xff;
   std::vector<uint8_t> hop_hashes;
-};
-
-struct StoredMessageRoute {
-  uint8_t path_len = 0xff;
-  std::vector<uint8_t> hop_hashes;
+  std::vector<StoredMessageRoute> routes;
 };
 
 struct ChannelHistory {
@@ -50,6 +57,8 @@ struct ChannelHistoryIndex {
   std::map<size_t, std::string> scope_overrides;
   uint64_t route_valid_end = 0;
   std::map<size_t, StoredMessageRoute> route_overrides;
+  uint64_t route_list_valid_end = 0;
+  std::map<size_t, std::vector<StoredMessageRoute>> route_list_overrides;
 };
 
 // Small, versioned, app-owned atomic snapshot for the first persistent
@@ -90,6 +99,8 @@ class ChannelHistoryStore {
                 const std::string& scope, std::string& error) const;
   bool setRoute(ChannelHistoryIndex& index, size_t message_index,
                 const StoredMessageRoute& route, std::string& error) const;
+  bool upsertRoute(ChannelHistoryIndex& index, size_t message_index,
+                   const StoredMessageRoute& route, std::string& error) const;
   bool setDraft(ChannelHistoryIndex& index, const std::string& draft, std::string& error) const;
   static std::string defaultDirectory();
 

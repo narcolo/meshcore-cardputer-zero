@@ -130,13 +130,38 @@ int main() {
          loaded.messages[0].has_route &&
          loaded.messages[0].route_path_len == route.path_len &&
          loaded.messages[0].hop_hashes == route.hop_hashes);
+  StoredUiMessage outgoing{1700000001, true, "Accepted", "outgoing", 0xff};
+  size_t outgoing_index = 0;
+  assert(store.append(route_index, outgoing, outgoing_index, error) && outgoing_index == 1);
+  StoredMessageRoute relay_a{0x01, {0x33}};
+  relay_a.has_snr = true; relay_a.snr_quarters = -80; relay_a.last_seen_epoch_ms = 100;
+  relay_a.dedupe_by_last_hop = true;
+  StoredMessageRoute relay_a_via_b{0x02, {0x11, 0x33}};
+  relay_a_via_b.has_snr = true; relay_a_via_b.snr_quarters = -48;
+  relay_a_via_b.last_seen_epoch_ms = 200; relay_a_via_b.dedupe_by_last_hop = true;
+  StoredMessageRoute relay_c{0x01, {0x44}};
+  relay_c.has_snr = true; relay_c.snr_quarters = -64; relay_c.last_seen_epoch_ms = 150;
+  relay_c.dedupe_by_last_hop = true;
+  assert(store.upsertRoute(route_index, outgoing_index, relay_a, error));
+  assert(store.upsertRoute(route_index, outgoing_index, relay_c, error));
+  assert(store.upsertRoute(route_index, outgoing_index, relay_a_via_b, error));
+  ChannelHistoryIndex outgoing_reopened;
+  assert(store.openPaged(route_key, 0, "Route", route_fp, outgoing_reopened, matched, error) && matched);
+  assert(store.loadPage(outgoing_reopened, outgoing_index, 1, routed_page, error));
+  assert(routed_page.size() == 1 && routed_page[0].outgoing && routed_page[0].routes.size() == 2);
+  assert(routed_page[0].routes[0].path_len == relay_a_via_b.path_len &&
+         routed_page[0].routes[0].hop_hashes == relay_a_via_b.hop_hashes &&
+         routed_page[0].routes[0].snr_quarters == relay_a_via_b.snr_quarters &&
+         routed_page[0].routes[1].hop_hashes == relay_c.hop_hashes);
   bool has_route_journal = false;
+  bool has_route_list_journal = false;
   bool has_raw_packet_file = false;
   for (const auto& entry : std::filesystem::directory_iterator(path)) {
     has_route_journal |= entry.path().extension() == ".routes";
+    has_route_list_journal |= entry.path().extension() == ".route-list";
     has_raw_packet_file |= entry.path().extension() == ".raw";
   }
-  assert(has_route_journal && !has_raw_packet_file);
+  assert((has_route_journal || has_route_list_journal) && !has_raw_packet_file);
 
   // Read a real pre-upgrade MCH2 snapshot (fixed uint16 count/length format).
   const std::string legacy_name = "Legacy";

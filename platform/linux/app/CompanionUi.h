@@ -45,7 +45,8 @@ enum class UiScreen { Channels, ChannelManagement, Contacts, Tools, RepeaterDisc
                       RadioSetupReview, RadioSetupResult, RadioProfileEditor,
                       RadioProfileConfirm, RadioProfileResult, KeyboardSettings,
                       KeyboardShortcuts,
-                      LanguageSettings, ThemeSettings, About, MessageRoute };
+                      LanguageSettings, ThemeSettings, About, MessageRouteList,
+                      MessageRoute };
 enum class UiKey { Up, Down, Left, Right, Enter, Send, Back, Backspace, Delete, Tab, PageUp, PageDown, Home, End, Actions, Service, Refresh, ViewRoute };
 enum class ServiceAction { None, Start, Stop, Enable, Disable };
 enum class RepeaterDiscoveryState { Idle, Scanning, Results, NoReplies, CommandError };
@@ -74,6 +75,7 @@ struct UiMessage {
   bool has_route = false;
   uint8_t route_path_len = 0xff;
   std::vector<uint8_t> hop_hashes;
+  std::vector<StoredMessageRoute> routes;
 };
 
 struct SharePositionDestination {
@@ -302,6 +304,7 @@ class CompanionUi {
   size_t keyboardLayoutSelection() const { return keyboard_layout_selection_; }
   const std::string& keyboardLayoutStatus() const { return keyboard_layout_status_; }
   UiScreen screen() const { return screen_; }
+  lv_obj_t* rootForTest() const { return root_; }
   uint64_t renderGeneration() const { return render_generation_; }
   uint32_t rootChildCountForTest() const { return root_ ? lv_obj_get_child_count(root_) : 0; }
   std::string pageTitleForTest() const {
@@ -332,6 +335,9 @@ class CompanionUi {
   bool composerFocusedForTest() const { return composer_focused_; }
   size_t channelHistoryMessageCountForTest() const { return messageCount(); }
   const std::string& draftForTest() const { return draft_; }
+  std::string outgoingMessageStatusForTest(size_t index) const {
+    return index < messageCount() ? outgoingChannelStatus(messageAt(index)) : std::string();
+  }
   size_t selectedMessage() const { return selected_message_; }
   bool messageDetailOpen() const { return message_detail_open_; }
   bool detailHintVisible() const { return detail_hint_visible_; }
@@ -339,6 +345,14 @@ class CompanionUi {
   int32_t routeScrollPositionForTest() const {
     return screen_ == UiScreen::MessageRoute && content_ ? lv_obj_get_scroll_y(content_) : 0;
   }
+  int32_t routeListScrollPositionForTest() const {
+    return screen_ == UiScreen::MessageRouteList && content_ ? lv_obj_get_scroll_y(content_) : 0;
+  }
+  size_t selectedMessageRouteForTest() const { return message_route_selected_; }
+  size_t selectedMessageRouteCountForTest() const;
+  size_t receivedRxLogCountForTest() const { return received_rx_log_count_; }
+  const std::deque<RxLogFrame>& channelRxLogFramesForTest() const { return channel_rx_logs_; }
+  void setSendTimestampForTest(uint32_t timestamp) { send_timestamp_override_for_test_ = timestamp; }
   int composerHeight() const { return composer_height_; }
   int32_t editorScrollPosition() const { return textarea_ ? lv_obj_get_scroll_y(textarea_) : 0; }
   int32_t radioTextEntryVerticalScrollForTest() const {
@@ -464,6 +478,25 @@ class CompanionUi {
   const std::string& radioProfileErrorForTest() const { return radio_profile_error_; }
 
  private:
+  struct DirectDiagnosticLocation {
+    std::string conversation_key;
+    size_t message_index = 0;
+    std::string last_saved_state;
+    uint64_t retry_operation_id = 0;
+  };
+  struct DirectRetryOperation {
+    uint64_t id = 0;
+    std::string conversation_key;
+    size_t message_index = 0;
+    std::vector<uint8_t> recipient_key;
+    uint32_t timestamp = 0;
+    std::string text;
+    uint64_t logical_message_id = 0;
+    uint8_t attempts_submitted = 0;
+    uint8_t max_attempts = 8;
+    uint64_t current_diagnostic_id = 0;
+    std::string visible_state;
+  };
   std::string tr(std::string_view key) const { return uiText(language_, key); }
   std::string trKnown(const std::string& text) const { return uiTranslateKnownEnglish(language_, text); }
   void render();
@@ -487,6 +520,7 @@ class CompanionUi {
   void renderAdvertLocationWaiting();
   void renderAdvertLocationFallback();
   void renderConversation();
+  void renderMessageRouteList();
   void renderChannelSettings();
   void renderChannelRegionPicker();
   void renderMessageRoute();
@@ -587,6 +621,20 @@ class CompanionUi {
   void sendAdvertWithLocation(const std::optional<std::pair<double, double>>& location);
   void saveLoginAfterSuccess();
   void sendDraft();
+  void handleChannelTxResult(const Event& event);
+  uint32_t nextChannelTxId();
+  std::string outgoingChannelStatus(const UiMessage& message) const;
+  enum class DirectStatusKind { Pending, Delivered, Failed };
+  struct DirectStatus {
+    DirectStatusKind kind;
+    std::string text;
+  };
+  // Display text for an outgoing DM in the open conversation. This only reads
+  // the stored delivery state; retry scheduling and ACK matching own it.
+  DirectStatus outgoingDirectStatus(size_t index) const;
+  void addDirectStatusLine(lv_obj_t* parent, int x, int y, int width, size_t index) const;
+  bool showsDirectStatus(size_t index) const;
+  size_t firstVisibleMessage(int content_height) const;
   void drainIncomingQueue(bool live_arrival = false);
   void appendIncoming(const IncomingMessage& message, bool live_arrival = false);
   void addIncomingNotification(const IncomingMessageTarget& target, bool eligible);
@@ -608,7 +656,27 @@ class CompanionUi {
   void invalidateMessagePage();
   bool ensureDirectHistory(const std::string& public_key);
   void refreshDirectDeliveryStates();
+  void advanceDirectRetryOperations();
+  void stopDirectRetryOperations(const std::string& final_state);
+  uint64_t startDirectRetryOperation(const std::string& conversation_key,
+                                     size_t message_index,
+                                     const std::vector<uint8_t>& recipient_key,
+                                     uint32_t timestamp, const std::string& text,
+                                     const MessageDiagnostic& first_attempt);
+  bool submitDirectRetryAttempt(DirectRetryOperation& operation, uint8_t attempt);
   void ingestChannelRxLogs();
+  void applyObservedRoute(const ChannelRouteObservation& observation);
+  bool updateStoredMessageRoute(uint8_t channel_slot, size_t message_index,
+                                const StoredMessageRoute& route, bool outgoing);
+  void rememberRouteAssociation(uint8_t channel_slot, size_t message_index,
+                                uint32_t timestamp, const std::string& text,
+                                const std::vector<uint8_t>& payload_identity);
+  void rememberOutgoingRouteAssociation(uint8_t channel_slot, size_t message_index,
+                                        uint32_t timestamp, const std::string& text);
+  void preserveRouteListSelection(const std::vector<StoredMessageRoute>& routes);
+  std::string messageRouteIdentity(const StoredMessageRoute& route) const;
+  std::string routeHopLabel(const StoredMessageRoute& route, unsigned hop,
+                            bool& known) const;
   void setFocus(bool composer);
   size_t visibleMessageRows() const;
   void updateCompositionCursor();
@@ -638,6 +706,18 @@ class CompanionUi {
   std::map<std::string, std::vector<UiMessage>> direct_history_;
   std::map<uint8_t, ChannelHistoryIndex> channel_history_indexes_;
   std::deque<RxLogFrame> channel_rx_logs_;
+  struct RecentChannelRouteAssociation {
+    uint8_t channel_index = 0;
+    uint32_t sender_timestamp = 0;
+    std::string text;
+    std::vector<uint8_t> payload_identity;
+    size_t message_index = 0;
+    std::chrono::steady_clock::time_point expires;
+    bool outgoing = false;
+  };
+  std::deque<RecentChannelRouteAssociation> recent_channel_route_associations_;
+  size_t received_rx_log_count_ = 0;
+  std::optional<uint32_t> send_timestamp_override_for_test_;
   std::vector<KnownFloodScope> known_flood_scopes_;
   KnownFloodScopeStore known_scope_store_;
   std::map<std::string, std::string> channel_region_preferences_;
@@ -652,12 +732,17 @@ class CompanionUi {
   std::string radio_scope_pending_remove_name_;
   std::string radio_scope_remove_candidate_name_;
   std::map<std::string, DirectMessageHistoryIndex> direct_history_indexes_;
-  std::map<uint64_t, std::pair<std::string, size_t>> direct_diagnostic_locations_;
+  std::map<uint64_t, DirectDiagnosticLocation> direct_diagnostic_locations_;
+  std::map<uint64_t, DirectRetryOperation> direct_retry_operations_;
+  std::set<std::pair<std::string, size_t>> direct_submitting_rows_;
+  uint64_t next_direct_retry_operation_id_ = 1;
   std::map<std::string, size_t> direct_unread_;
   std::map<std::string, std::string> session_drafts_;
   std::map<std::string, std::string> preserved_snapshot_drafts_;
   std::map<uint8_t, std::string> channel_config_keys_;
   std::map<uint8_t, std::string> loaded_history_keys_;
+  std::map<uint32_t, std::pair<uint8_t, size_t>> pending_channel_tx_;
+  uint32_t channel_tx_counter_ = 0;
   mutable std::vector<UiMessage> message_page_cache_;
   mutable std::vector<UiMessage> messages_test_cache_;
   mutable std::string message_page_key_;
@@ -811,6 +896,9 @@ class CompanionUi {
   size_t message_selection_before_composer_ = 0;
   bool has_reading_offset_snapshot_ = false;
   size_t selected_message_ = 0;
+  size_t message_route_selected_ = 0;
+  std::string message_route_selected_identity_;
+  int32_t message_route_list_scroll_position_ = 0;
   size_t channel_settings_selection_ = 0;
   size_t alerts_settings_selection_ = 0;
   size_t channel_region_selection_ = 0;

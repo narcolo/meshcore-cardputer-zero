@@ -131,6 +131,12 @@
 #define PUSH_CODE_CONTROL_DATA          0x8E   // v8+
 #define PUSH_CODE_CONTACT_DELETED       0x8F // used to notify client app of deleted contact when overwriting oldest
 #define PUSH_CODE_CONTACTS_FULL         0x90 // used to notify client app that contacts storage is full
+#if defined(MESHCORE_LINUX_DYNAMIC_CONTACTS)
+// Linux GUI extension: command 67 requests one channel TX with a client tag;
+// this asynchronous result reports local radio completion, not delivery.
+#define CMD_SEND_CHANNEL_TXT_MSG_TRACKED 67
+#define PUSH_CODE_CHANNEL_TX_RESULT     0x91
+#endif
 
 #define ERR_CODE_UNSUPPORTED_CMD        1
 #define ERR_CODE_NOT_FOUND              2
@@ -402,6 +408,59 @@ void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
 
   dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
 }
+
+#if defined(MESHCORE_LINUX_DYNAMIC_CONTACTS)
+bool MyMesh::sendTrackedChannelMessage(uint32_t timestamp, mesh::GroupChannel& channel,
+                                       const char* text, int text_len, uint32_t tx_id) {
+  if (text_len < 0) return false;
+  uint8_t temp[5 + MAX_TEXT_LEN + 32];
+  memcpy(temp, &timestamp, 4);
+  temp[4] = TXT_TYPE_PLAIN;
+  sprintf(reinterpret_cast<char*>(&temp[5]), "%s: ", _prefs.node_name);
+  char* end = strchr(reinterpret_cast<char*>(&temp[5]), 0);
+  const int prefix_len = static_cast<int>(end - reinterpret_cast<char*>(&temp[5]));
+  if (text_len + prefix_len > MAX_TEXT_LEN) text_len = MAX_TEXT_LEN - prefix_len;
+  memcpy(end, text, text_len);
+  end[text_len] = 0;
+  mesh::Packet* packet = createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, channel, temp,
+                                              5 + prefix_len + text_len);
+  if (!packet) return false;
+  sendFloodScoped(channel, packet);
+  // queueOutbound() may free and drop a packet when the bounded packet queue
+  // is full.  Only register an ID when this exact packet is still queued, so
+  // the GUI's Queued state means Companion accepted this send rather than
+  // merely attempting to enqueue it.
+  bool queued = false;
+  for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+    if (_mgr->getOutboundByIdx(i) == packet) {
+      queued = true;
+      break;
+    }
+  }
+  if (!queued) return false;
+  tracked_channel_tx_ids_[packet] = tx_id;
+  return true;
+}
+
+void MyMesh::reportTrackedChannelTx(mesh::Packet* packet, bool success) {
+  const auto found = tracked_channel_tx_ids_.find(packet);
+  if (found == tracked_channel_tx_ids_.end()) return;
+  uint8_t frame[6] = {PUSH_CODE_CHANNEL_TX_RESULT, 0, 0, 0, 0,
+                      static_cast<uint8_t>(success ? 1 : 0)};
+  const uint32_t tx_id = found->second;
+  for (int i = 0; i < 4; ++i) frame[1 + i] = static_cast<uint8_t>(tx_id >> (i * 8));
+  tracked_channel_tx_ids_.erase(found);
+  if (_serial && _serial->isConnected()) _serial->writeFrame(frame, sizeof(frame));
+}
+
+void MyMesh::logTx(mesh::Packet* packet, int) {
+  reportTrackedChannelTx(packet, true);
+}
+
+void MyMesh::logTxFail(mesh::Packet* packet, int) {
+  reportTrackedChannelTx(packet, false);
+}
+#endif
 
 ContactInfo*  MyMesh::processAck(const uint8_t *data) {
   if (_listener) {
@@ -1203,6 +1262,31 @@ void MyMesh::handleCmdFrame(size_t len) {
         writeErrFrame(ERR_CODE_NOT_FOUND); // bad channel_idx
       }
     }
+#if defined(MESHCORE_LINUX_DYNAMIC_CONTACTS)
+  } else if (cmd_frame[0] == CMD_SEND_CHANNEL_TXT_MSG_TRACKED && len >= 11) {
+    // Linux-only companion command. It adds a 32-bit client correlation tag
+    // without changing existing command 3 clients or the BLE wire format.
+    int i = 1;
+    const uint8_t txt_type = cmd_frame[i++];
+    const uint8_t channel_idx = cmd_frame[i++];
+    uint32_t msg_timestamp;
+    memcpy(&msg_timestamp, &cmd_frame[i], 4); i += 4;
+    uint32_t tx_id = 0;
+    for (int j = 0; j < 4; ++j) tx_id |= static_cast<uint32_t>(cmd_frame[i++]) << (j * 8);
+    const char* text = reinterpret_cast<char*>(&cmd_frame[i]);
+    if (txt_type != TXT_TYPE_PLAIN) {
+      writeErrFrame(ERR_CODE_UNSUPPORTED_CMD);
+    } else {
+      ChannelDetails channel;
+      const bool valid_channel = getChannel(channel_idx, channel);
+      if (valid_channel && sendTrackedChannelMessage(msg_timestamp, channel.channel,
+                                                     text, len - i, tx_id)) {
+        writeOKFrame();
+      } else {
+        writeErrFrame(valid_channel ? ERR_CODE_TABLE_FULL : ERR_CODE_NOT_FOUND);
+      }
+    }
+#endif
   } else if (cmd_frame[0] == CMD_SEND_CHANNEL_DATA) { // send GroupChannel datagram
     if (len < 4) {
       writeErrFrame(ERR_CODE_ILLEGAL_ARG);
