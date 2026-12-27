@@ -23,6 +23,7 @@ must_upgrade() {
 }
 
 must_upgrade 1.19.0.gui0.3.3 1.19.0.gui0.3.5
+must_upgrade 1.19.0.gui0.3.4 1.19.0.gui0.3.5
 must_upgrade 1.19.0.gui0.2.1 1.19.0.gui0.3.5
 must_upgrade 1.19.0.gui0.2.1 1.19.0.gui0.2.2
 must_upgrade 1.19.0.gui0.2.9 1.19.0.gui0.2.10
